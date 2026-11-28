@@ -1,10 +1,74 @@
 <p align="center">
-  <img src="docs/logo.png" alt="Argus Logo" width="280" />
+  <img src="docs/logo.png" alt="Argus Logo" width="240" />
 </p>
 
-# Argus: Windows Malware Detection with Semi-Supervised HMM and Unsupervised DBSCAN
+<h1 align="center">Argus</h1>
 
-Process-level Windows anomaly detection comparing a **Semi-Supervised Categorical HMM** against an **Unsupervised DBSCAN** model on a shared process-instance telemetry pipeline.
+<p align="center">
+  <strong>Process-Level Windows Malware & Anomaly Detection comparing a Semi-Supervised Categorical HMM against an Unsupervised DBSCAN Model</strong>
+</p>
+
+<p align="center">
+  <a href="docs/architecture.md">System Architecture</a> •
+  <a href="docs/HMM.md">Semi-Supervised HMM</a> •
+  <a href="docs/DBSCAN.md">Unsupervised DBSCAN</a> •
+  <a href="docs/design.md">Pipeline Design</a>
+</p>
+
+---
+
+## Overview
+
+**Argus** is a host-based Windows anomaly and malware detection pipeline that ingests process telemetry from **Sysmon**, **ETW**, and **CAPEv2** sandbox reports, normalizes events into a unified schema, groups them into isolated process execution instances `(session_id, source_pid, process_start_time)`, and benchmarks two distinct machine learning paradigms side by side:
+
+1. **Semi-Supervised Categorical HMM (`models/hmm_model.py`)**: Trained exclusively on **labeled benign** sequential event streams using Baum-Welch EM and calibrated on a held-out labeled benign validation set.
+2. **Unsupervised DBSCAN (`models/dbscan_model.py`)**: Clusters **unlabeled** 54-dimensional numerical behavioral vectors (`StandardScaler` + event frequency rates + TF-IDF transition bigrams + process context) and isolates low-density outliers (`label = -1`) without using ground-truth labels.
+
+---
+
+## Architecture Pipeline
+
+```text
+[Sysmon / ETW / CAPEv2 JSON]
+             │
+             ▼
+    [event_parser.py]        ──> 25-Field Normalized Common Event Schema
+             │
+             ▼
+   [process_grouper.py]      ──> ProcessInstance (session_id, source_pid, process_start_time)
+             │
+             ├─────────────────────────────────────────────┐
+             ▼                                             ▼
+    [hmm_sequences.py]                            [dbscan_features.py]
+    Variable-length ordered integer tokens        Fixed-length 54-D scaled vector
+    O = [o_1, o_2, ..., o_T] + lengths            11 Event Rates + 35 TF-IDF Bigrams + 8 Context
+    (Fed ONLY labeled benign for training)        (Fed unlabeled pool without class labels)
+             │                                             │
+             ▼                                             ▼
+ [SemiSupervisedProcessHMM]                    [UnsupervisedProcessDBSCAN]
+ Baum-Welch EM + Forward log-likelihood        Spatial density clustering (noise = -1)
+             │                                             │
+             └──────────────────────┬──────────────────────┘
+                                    ▼
+                           [compare_models.py]
+                    Precision, Recall, F1, FPR, Latency
+```
+
+See **[`docs/architecture.md`](docs/architecture.md)** for the full layer-by-layer specification.
+
+---
+
+## Model Comparison
+
+| Property | Semi-Supervised HMM ([`docs/HMM.md`](docs/HMM.md)) | Unsupervised DBSCAN ([`docs/DBSCAN.md`](docs/DBSCAN.md)) |
+|---|---|---|
+| **Learning Paradigm** | **Semi-Supervised** (requires labeled benign train + val) | **Unsupervised** (clusters unlabeled vectors; no labels used) |
+| **Data Shape Fed** | Variable-length ordered 1-D token sequence `O = [o_1, ..., o_T]` + `lengths` | Fixed-length 2-D numeric matrix `X` of shape `(N, 54)` |
+| **Features Used** | Categorical `event_type` IDs (`1..13`) in exact temporal order | 11 normalized event rates + 35 TF-IDF transition bigrams + 8 process-context features |
+| **Anomaly Score** | Length-normalized negative log-likelihood: `-log P(O \| λ_benign) / T` | Minimum Euclidean distance to discovered core samples |
+| **Decision Rule** | `score > τ` (where `τ` is the 95th percentile on labeled benign validation) | Density outlier `cluster_label == -1` (distance `> eps`) |
+
+---
 
 ## Project Structure
 
@@ -37,24 +101,68 @@ argus/
 │   ├── metrics.py                  # Precision, Recall, F1, FPR, latency, per-family breakdown
 │   └── compare_models.py           # Side-by-side Semi-Supervised HMM vs Unsupervised DBSCAN
 ├── server/
-│   └── server.py                   # Optional FastAPI telemetry ingestion server
+│   └── server.py                   # FastAPI telemetry ingestion server
 └── docs/
     ├── logo.png                    # Argus project logo (transparent background)
-    ├── design.md                   # Architecture & Semi-Supervised vs Unsupervised comparison
+    ├── architecture.md             # Full system architecture & layer specification
+    ├── design.md                   # Pipeline overview & paradigm comparison
     ├── DBSCAN.md                   # Unsupervised DBSCAN 54-D features & data feed
     └── HMM.md                      # Semi-Supervised HMM sequential features & data feed
 ```
 
-## How the Two Models Differ in Supervision, Features, and Data Feed
+---
 
-| Model | Paradigm | Features & Data Fed |
-|---|---|---|
-| **HMM (`docs/HMM.md`)** | **Semi-Supervised** | Fed **labeled benign** variable-length ordered categorical sequences $O = [e_1, \dots, e_T]$ (`event_type` IDs `1..13`) with trace `lengths`. Calibrates threshold $\tau$ on labeled benign validation sequences and flags test sequences with $-\frac{1}{T}\log P(O \mid \lambda_{\text{benign}}) > \tau$. |
-| **DBSCAN (`docs/DBSCAN.md`)** | **Unsupervised** | Fed **unlabeled** fixed-length 54-D scaled numerical vectors per process execution (11 normalized event rates + 35 TF-IDF transition bigrams + 8 process-context features). Uses no labels; isolates sparse density outliers (`label = -1`). |
+## Installation & Usage
 
-## Installation & Running
+### 1. Install Dependencies
 
 ```bash
 pip install -r requirements.txt
+```
+
+### 2. Run End-to-End Evaluation Pipeline
+
+Trains the Semi-Supervised HMM on labeled benign sessions, runs Unsupervised DBSCAN on the unlabeled feature pool, and prints the comparative JSON evaluation report across benign and CAPEv2 malware executions:
+
+```bash
 python3 main.py
 ```
+
+### 3. Run Telemetry Ingestion Server (Optional)
+
+Start the FastAPI ingestion server to receive live batched Sysmon telemetry over HTTP:
+
+```bash
+uvicorn server.server:app --host 0.0.0.0 --port 8000
+```
+
+### 4. Run Live Sysmon Collector on Windows (Optional)
+
+On a Windows host with Sysmon installed and `pywin32` available:
+
+```bash
+python collection/sysmon_collector.py
+```
+
+---
+
+## Benchmark Results (`python3 main.py`)
+
+Evaluated on **57 test process executions** (18 held-out benign executions + 39 malware process executions across 10 malware families):
+
+| Metric | Semi-Supervised HMM | Unsupervised DBSCAN |
+|---|---|---|
+| **Precision** | **96.67%** | 93.10% |
+| **Recall** | **74.36%** | 69.23% |
+| **F1-Score** | **84.06%** | 79.41% |
+| **False Positive Rate (FPR)** | **5.56%** (1/18) | 11.11% (2/18) |
+| **Avg Latency per Process** | 0.78 ms | **0.41 ms** |
+
+---
+
+## Documentation
+
+- **[`docs/architecture.md`](docs/architecture.md)** — Complete system architecture, data schemas, dual feature engineering branches, and detection workflows.
+- **[`docs/HMM.md`](docs/HMM.md)** — Mathematical formulation and sequential token representation for the Semi-Supervised Categorical HMM.
+- **[`docs/DBSCAN.md`](docs/DBSCAN.md)** — 54-D feature extraction and density-based outlier detection for Unsupervised DBSCAN.
+- **[`docs/design.md`](docs/design.md)** — Concise pipeline summary and model paradigm comparison.
