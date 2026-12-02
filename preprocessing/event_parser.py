@@ -149,8 +149,16 @@ def _get_arg(arguments: list[dict[str, Any]], *names: str) -> Any:
     return None
 
 
-def parse_cape_report(report: dict[str, Any], sample_id: str) -> list[dict[str, Any]]:
-    """Normalize a CAPEv2 sandbox JSON report into Section 4 event records per process."""
+def parse_cape_report(
+    report: dict[str, Any],
+    sample_id: str,
+    label: str = "malware",
+) -> list[dict[str, Any]]:
+    """Normalize a CAPEv2 sandbox JSON report into Section 4 event records per process.
+
+    `label` tags the emitted events (e.g. "malware" for known-bad training samples,
+    "benign" for known-good submissions). The model never uses it for scoring.
+    """
     family = report.get("avclass_detection")
     if not family:
         detections = report.get("detections") or []
@@ -191,7 +199,7 @@ def parse_cape_report(report: dict[str, Any], sample_id: str) -> list[dict[str, 
             "parent_pid": parent_pid,
             "parent_name": parent_name,
             "command_line": cmd_line,
-            "label": "malware",
+            "label": label,
             "family": str(family),
         })
         normalized.append(start_evt)
@@ -217,7 +225,7 @@ def parse_cape_report(report: dict[str, Any], sample_id: str) -> list[dict[str, 
                 "parent_pid": parent_pid,
                 "parent_name": parent_name,
                 "command_line": cmd_line,
-                "label": "malware",
+                "label": label,
                 "family": str(family),
             })
 
