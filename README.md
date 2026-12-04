@@ -128,20 +128,18 @@ Trains the Semi-Supervised HMM on labeled benign sessions, runs Unsupervised DBS
 python3 main.py
 ```
 
-### 3. Run Telemetry Ingestion Server (Optional)
+### 3. Run Local Host Scanner Server (Windows)
 
-Start the FastAPI ingestion server to receive live batched Sysmon telemetry over HTTP:
+Start the FastAPI server and call the single endpoint `GET /api/v1/scan` to extract live Sysmon and ETW logs directly from your Windows machine, run them through the Argus pipeline, and score every process with the trained Semi-Supervised HMM model:
 
 ```bash
 uvicorn server.server:app --host 0.0.0.0 --port 8000
 ```
 
-### 4. Run Live Sysmon Collector on Windows (Optional)
-
-On a Windows host with Sysmon installed and `pywin32` available:
+Then trigger a scan:
 
 ```bash
-python collection/sysmon_collector.py
+curl http://localhost:8000/api/v1/scan
 ```
 
 ---

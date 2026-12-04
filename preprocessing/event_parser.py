@@ -4,18 +4,52 @@ from typing import Any
 
 SYSMON_EVENT_TYPES = {
     1: "ProcessCreate",
-    2: "FileCreateTime",
+    2: "FileWrite",      # FileCreateTime -> canonical HMM token
     3: "NetworkConnect",
     5: "ProcessTerminate",
+    6: "ImageLoad",      # DriverLoad -> canonical HMM token
     7: "ImageLoad",
     8: "RemoteThread",
     10: "ProcessAccess",
     11: "FileCreate",
     12: "RegistryRead",
     13: "RegistryWrite",
-    14: "RegistryRename",
+    14: "RegistryWrite",  # RegistryRename -> canonical HMM token
+    15: "FileCreate",     # FileCreateStreamHash -> canonical HMM token
     22: "DnsQuery",
     23: "FileDelete",
+    26: "FileDelete",     # FileDeleteDetected -> canonical HMM token
+}
+
+ETW_PROVIDER_EVENT_TYPES = {
+    ("Microsoft-Windows-Kernel-Process", 1): "ProcessCreate",
+    ("Microsoft-Windows-Kernel-Process", 2): "ProcessTerminate",
+    ("Microsoft-Windows-Kernel-Process", 5): "ImageLoad",
+    ("Microsoft-Windows-Kernel-File", 10): "FileCreate",
+    ("Microsoft-Windows-Kernel-File", 11): "FileDelete",
+    ("Microsoft-Windows-Kernel-File", 12): "FileCreate",
+    ("Microsoft-Windows-Kernel-File", 15): "FileRead",
+    ("Microsoft-Windows-Kernel-File", 16): "FileWrite",
+    ("Microsoft-Windows-Kernel-File", 26): "FileDelete",
+    ("Microsoft-Windows-Kernel-Registry", 1): "RegistryWrite",
+    ("Microsoft-Windows-Kernel-Registry", 2): "RegistryRead",
+    ("Microsoft-Windows-Kernel-Registry", 4): "RegistryRead",
+    ("Microsoft-Windows-Kernel-Registry", 5): "RegistryWrite",
+    ("Microsoft-Windows-Kernel-Registry", 6): "RegistryWrite",
+    ("Microsoft-Windows-Kernel-Network", 10): "NetworkConnect",
+    ("Microsoft-Windows-Kernel-Network", 12): "NetworkConnect",
+    ("Microsoft-Windows-Kernel-Network", 15): "NetworkConnect",
+    ("Microsoft-Windows-DNS-Client", 3006): "DnsQuery",
+    ("Microsoft-Windows-DNS-Client", 3008): "DnsQuery",
+    ("Microsoft-Windows-Security-Auditing", 4688): "ProcessCreate",
+    ("Microsoft-Windows-Security-Auditing", 4689): "ProcessTerminate",
+    ("Microsoft-Windows-Security-Auditing", 4656): "FileRead",
+    ("Microsoft-Windows-Security-Auditing", 4657): "RegistryWrite",
+    ("Microsoft-Windows-Security-Auditing", 4663): "FileRead",
+    ("Microsoft-Windows-Security-Auditing", 5156): "NetworkConnect",
+    ("Microsoft-Windows-Security-Auditing", 5158): "NetworkConnect",
+    ("Microsoft-Windows-PowerShell", 4103): "ProcessCreate",
+    ("Microsoft-Windows-PowerShell", 4104): "ProcessCreate",
 }
 
 CAPE_API_TO_EVENT = {
@@ -96,23 +130,59 @@ def empty_normalized_event() -> dict[str, Any]:
     }
 
 
-def normalize_sysmon_record(raw: dict[str, Any], session_id: str = "local") -> dict[str, Any]:
+def _parse_int(val: Any) -> int | None:
+    """Parse decimal or hex (``0x...``) integer strings safely."""
+    if val is None or isinstance(val, bool):
+        return None
+    if isinstance(val, int):
+        return val
+    text = str(val).strip()
+    if not text:
+        return None
+    try:
+        return int(text, 0)
+    except ValueError:
+        return None
+
+
+def _basename(path: str | None) -> str | None:
+    if not path:
+        return None
+    return path.replace("/", "\\").rsplit("\\", 1)[-1] or None
+
+
+def normalize_sysmon_record(
+    raw: dict[str, Any],
+    session_id: str = "local",
+    label: str = "unknown",
+) -> dict[str, Any]:
     """Normalize a raw Sysmon collector record into the Section 4 schema."""
     data = raw.get("data") if isinstance(raw.get("data"), dict) else {}
-    event_id = int(raw.get("event_id", 0))
+    event_id = _parse_int(raw.get("event_id")) or 0
     event_type = SYSMON_EVENT_TYPES.get(event_id, f"SysmonEvent_{event_id}")
 
-    src_pid = data.get("ProcessId") or data.get("SourceProcessId")
-    tgt_pid = data.get("TargetProcessId")
-    dst_port = data.get("DestinationPort")
-    parent_pid = data.get("ParentProcessId")
+    src_pid = _parse_int(
+        data.get("ProcessId")
+        or data.get("SourceProcessId")
+        or raw.get("execution_pid")
+    )
+    tgt_pid = _parse_int(data.get("TargetProcessId"))
+    dst_port = _parse_int(data.get("DestinationPort"))
+    parent_pid = _parse_int(data.get("ParentProcessId"))
 
     image = data.get("Image") or data.get("SourceImage")
-    proc_name = image.split("\\")[-1] if image else None
+    proc_name = _basename(image) or data.get("ProcessName")
     parent_image = data.get("ParentImage")
-    parent_name = parent_image.split("\\")[-1] if parent_image else None
+    parent_name = _basename(parent_image) or data.get("ParentName")
     target_image = data.get("TargetImage")
-    target_name = target_image.split("\\")[-1] if target_image else None
+    target_name = _basename(target_image)
+
+    proc_guid = (
+        data.get("ProcessGuid")
+        or data.get("SourceProcessGuid")
+        or raw.get("process_start_time")
+        or (f"pid_{src_pid}_{proc_name or 'unknown'}" if src_pid is not None else "0")
+    )
 
     rec = empty_normalized_event()
     rec.update({
@@ -120,25 +190,154 @@ def normalize_sysmon_record(raw: dict[str, Any], session_id: str = "local") -> d
         "timestamp": raw.get("timestamp") or data.get("UtcTime"),
         "event_id": event_id,
         "event_type": event_type,
-        "source_pid": int(src_pid) if src_pid and str(src_pid).isdigit() else None,
-        "process_start_time": data.get("ProcessGuid") or raw.get("process_start_time"),
+        "source_pid": src_pid,
+        "process_start_time": proc_guid,
         "process_name": proc_name,
         "process_path": image,
-        "parent_pid": int(parent_pid) if parent_pid and str(parent_pid).isdigit() else None,
+        "parent_pid": parent_pid,
         "parent_name": parent_name,
         "user": data.get("User"),
         "integrity_level": data.get("IntegrityLevel"),
         "command_line": data.get("CommandLine"),
-        "target_pid": int(tgt_pid) if tgt_pid and str(tgt_pid).isdigit() else None,
+        "target_pid": tgt_pid,
         "target_process_name": target_name,
         "file_path": data.get("TargetFilename"),
         "registry_key": data.get("TargetObject"),
-        "destination_ip": data.get("DestinationIp"),
-        "destination_port": int(dst_port) if dst_port and str(dst_port).isdigit() else None,
+        "destination_ip": data.get("DestinationIp") or data.get("QueryName"),
+        "destination_port": dst_port,
         "protocol": data.get("Protocol"),
         "loaded_module": data.get("ImageLoaded"),
+        "label": label,
+        "family": "Benign" if label == "benign" else "Unknown",
     })
     return rec
+
+
+def normalize_etw_record(
+    raw: dict[str, Any],
+    session_id: str = "local",
+    label: str = "unknown",
+) -> dict[str, Any]:
+    """Normalize a raw Windows ETW / Security / PowerShell / snapshot record into Section 4 schema."""
+    data = raw.get("data") if isinstance(raw.get("data"), dict) else {}
+    provider = str(raw.get("provider") or "")
+    event_id = _parse_int(raw.get("event_id")) or 0
+
+    event_type = raw.get("event_type") or ETW_PROVIDER_EVENT_TYPES.get((provider, event_id))
+
+    # Refine Security Auditing object-access events (4656 / 4663) by ObjectType & AccessMask
+    if provider == "Microsoft-Windows-Security-Auditing" and event_id in (4656, 4663):
+        obj_type = str(data.get("ObjectType") or "").lower()
+        access_mask = _parse_int(data.get("AccessMask")) or 0
+        is_delete = bool(access_mask & 0x10000)
+        is_write = bool(access_mask & (0x2 | 0x4 | 0x100 | 0x40000))
+        if "key" in obj_type or "registry" in obj_type:
+            event_type = "RegistryWrite" if (is_write or is_delete) else "RegistryRead"
+        else:
+            if is_delete:
+                event_type = "FileDelete"
+            elif is_write:
+                event_type = "FileWrite"
+            else:
+                event_type = "FileRead"
+
+    if not event_type:
+        event_type = f"ETWEvent_{event_id}"
+
+    # Extract PID / Parent PID across Security 4688, Kernel ETW, PowerShell, and live snapshot
+    if provider == "Microsoft-Windows-Security-Auditing" and event_id == 4688:
+        src_pid = _parse_int(data.get("NewProcessId") or raw.get("execution_pid"))
+        parent_pid = _parse_int(data.get("ProcessId"))
+        image = data.get("NewProcessName")
+        parent_image = data.get("ParentProcessName")
+    else:
+        src_pid = _parse_int(
+            data.get("ProcessId")
+            or data.get("ProcessID")
+            or data.get("ClientProcessId")
+            or raw.get("execution_pid")
+        )
+        parent_pid = _parse_int(data.get("ParentProcessId") or data.get("ParentProcessID"))
+        image = (
+            data.get("Image")
+            or data.get("ImageName")
+            or data.get("ProcessName")
+            or data.get("Application")
+        )
+        parent_image = data.get("ParentImage") or data.get("ParentProcessName")
+
+    proc_name = _basename(data.get("ProcessName")) or _basename(image)
+    if not proc_name and provider == "Microsoft-Windows-PowerShell":
+        proc_name = "powershell.exe"
+    parent_name = _basename(data.get("ParentName")) or _basename(parent_image)
+
+    start_time = (
+        raw.get("process_start_time")
+        or data.get("CreateTime")
+        or data.get("ProcessGuid")
+        or (f"pid_{src_pid}_{proc_name or 'unknown'}" if src_pid is not None else "0")
+    )
+
+    file_path = (
+        data.get("TargetFilename")
+        or data.get("FileName")
+        or (data.get("ObjectName") if "File" in event_type else None)
+    )
+    reg_key = (
+        data.get("TargetObject")
+        or data.get("KeyName")
+        or (data.get("ObjectName") if "Registry" in event_type else None)
+    )
+    loaded_module = data.get("ImageLoaded") or (
+        data.get("ImageName") if event_type == "ImageLoad" else None
+    )
+    dst_ip = (
+        data.get("DestinationIp")
+        or data.get("DestAddress")
+        or data.get("daddr")
+        or data.get("QueryName")
+    )
+    dst_port = _parse_int(
+        data.get("DestinationPort") or data.get("DestPort") or data.get("dport")
+    )
+
+    rec = empty_normalized_event()
+    rec.update({
+        "session_id": session_id,
+        "timestamp": raw.get("timestamp"),
+        "event_id": event_id,
+        "event_type": event_type,
+        "source_pid": src_pid,
+        "process_start_time": str(start_time),
+        "process_name": proc_name,
+        "process_path": image,
+        "parent_pid": parent_pid,
+        "parent_name": parent_name,
+        "user": data.get("User") or data.get("SubjectUserName"),
+        "integrity_level": data.get("IntegrityLevel"),
+        "command_line": data.get("CommandLine") or data.get("ScriptBlockText"),
+        "file_path": file_path,
+        "registry_key": reg_key,
+        "destination_ip": dst_ip,
+        "destination_port": dst_port,
+        "protocol": data.get("Protocol"),
+        "loaded_module": loaded_module,
+        "label": label,
+        "family": "Benign" if label == "benign" else "Unknown",
+    })
+    return rec
+
+
+def normalize_host_record(
+    raw: dict[str, Any],
+    session_id: str = "local",
+    label: str = "unknown",
+) -> dict[str, Any]:
+    """Route a raw local host log record (Sysmon or ETW) to the proper normalizer."""
+    source = str(raw.get("source") or "").lower()
+    if source == "sysmon":
+        return normalize_sysmon_record(raw, session_id=session_id, label=label)
+    return normalize_etw_record(raw, session_id=session_id, label=label)
 
 
 def _get_arg(arguments: list[dict[str, Any]], *names: str) -> Any:

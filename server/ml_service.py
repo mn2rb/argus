@@ -1,132 +1,189 @@
-"""ML service: trained Argus models (Semi-Supervised HMM + Unsupervised DBSCAN).
+"""ML service: frozen Semi-Supervised Categorical HMM for local host log scanning.
 
-CAPEv2 note
------------
-CAPEv2 sandbox reports are used here ONLY as **training data** for the benign
-baseline (i.e. reports of known-good executions, `label="benign"`). A user's
-submitted sample is NEVER used to train. On POST /predict the sample is parsed,
-grouped, and scored as-is against the already-trained frozen model; the sample
-does not influence `(pi, A, B)`, `tau`, the DBSCAN `eps`/`min_samples`, the
-fitted `StandardScaler`, the TF-IDF vocabulary, or the DBSCAN core samples.
+The Semi-Supervised Categorical HMM is used as the production inference model
+because it outperforms Unsupervised DBSCAN across every accuracy metric on the
+Argus benchmark (Precision: 96.67% vs 93.10%, Recall: 74.36% vs 69.23%,
+F1: 84.06% vs 79.41%, FPR: 5.56% vs 11.11%).
+
+Models are trained ONCE at server startup on labeled benign baseline traces
+only. Extracted host logs are strictly inference-only and never modify the
+trained HMM parameters or threshold.
 """
+
 from __future__ import annotations
 
-import tempfile
+import json
+import platform
+import socket
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-import numpy as np
-
-from detection.dbscan_detector import UnsupervisedDBSCANDetector
+from collection.etw_collector import (
+    extract_etw_events,
+    extract_windows_process_telemetry,
+)
+from collection.sysmon_collector import extract_sysmon_events
 from detection.hmm_detector import SemiSupervisedHMMDetector
 from main import ensure_benign_baseline, split_benign_by_session
-from models.dbscan_model import UnsupervisedProcessDBSCAN
 from models.hmm_model import SemiSupervisedProcessHMM
-from preprocessing.dbscan_features import DBSCANFeatureExtractor
-from preprocessing.event_parser import load_cape_dataset, parse_cape_report
+from preprocessing.event_parser import (
+    normalize_host_record,
+    parse_cape_report,
+)
+from preprocessing.hmm_sequences import instance_to_sequence
 from preprocessing.process_grouper import ProcessInstance, group_events_by_process
 
 BENIGN_BASELINE_PATH = Path("data/benign/benign_baseline.jsonl")
-BENIGN_CAPE_DIR = Path("data/benign_cape")  # optional: known-good CAPEv2 reports (training only)
-TRAINING_MALWARE_DIR = Path("dataset")       # training only; NEVER includes user samples
+BENIGN_CAPE_DIR = Path("data/benign_cape")  # optional known-good CAPEv2 reports (training only)
 
 
 @dataclass
-class ArgusModels:
-    """Frozen trained models produced once at startup (inference-only afterwards)."""
+class ArgusHMMService:
+    """Frozen trained Semi-Supervised HMM service (inference-only after startup)."""
 
     hmm_detector: SemiSupervisedHMMDetector
-    dbscan_detector: UnsupervisedDBSCANDetector
 
-    def _unlabeled_matrix(self, pool: list[ProcessInstance]) -> np.ndarray:
-        """Score against already-fitted transformers; never refit on user data."""
-        return self.dbscan_detector.extractor.transform(pool)
+    def score_instances(self, instances: list[ProcessInstance]) -> dict[str, Any]:
+        """Score grouped ProcessInstance traces with the frozen Semi-Supervised HMM."""
+        if not instances:
+            return {
+                "model": {
+                    "name": "SemiSupervised_HMM",
+                    "threshold": round(self.hmm_detector.threshold, 4),
+                    "avg_latency_ms": 0.0,
+                },
+                "summary": {
+                    "total_processes": 0,
+                    "anomalous_processes": 0,
+                    "benign_processes": 0,
+                    "any_malware": False,
+                },
+                "processes": [],
+                "warning": (
+                    "No process executions met the minimum event threshold for scoring."
+                ),
+            }
 
-    def predict_instances(
-        self,
-        instances: list[ProcessInstance],
-        include_hmm: bool = True,
-        include_dbscan: bool = True,
-    ) -> dict[str, Any]:
-        """Score an isolated list of processes. Nothing here mutates the trained model."""
-        results: dict[str, Any] = {
-            "n_processes": len(instances),
-            "process_instances": [
-                {
-                    "instance_key": list(i.instance_key),
-                    "process_name": i.process_name,
-                    "num_events": len(i.events),
-                    "label": i.label,
-                    "family": i.family,
-                }
-                for i in instances
-            ],
+        preds, scores, avg_latency_ms = self.hmm_detector.predict(instances)
+
+        process_results: list[dict[str, Any]] = []
+        for inst, pred, score in zip(instances, preds, scores):
+            is_malware = bool(int(pred) == 1)
+            seq = instance_to_sequence(inst)
+            process_results.append({
+                "pid": inst.source_pid,
+                "process_name": inst.process_name,
+                "process_path": inst.process_path,
+                "parent_pid": inst.parent_pid,
+                "parent_name": inst.parent_name,
+                "process_start_time": inst.process_start_time,
+                "num_events": len(inst.events),
+                "sequence_length": len(seq),
+                "anomaly_score": round(float(score), 4),
+                "prediction": int(pred),
+                "verdict": "malware" if is_malware else "benign",
+            })
+
+        # Surface highest-anomaly processes first
+        process_results.sort(key=lambda item: item["anomaly_score"], reverse=True)
+
+        anomalous_count = sum(1 for p in process_results if p["prediction"] == 1)
+        total = len(process_results)
+
+        return {
+            "model": {
+                "name": "SemiSupervised_HMM",
+                "threshold": round(self.hmm_detector.threshold, 4),
+                "avg_latency_ms": round(float(avg_latency_ms), 4),
+            },
+            "summary": {
+                "total_processes": total,
+                "anomalous_processes": anomalous_count,
+                "benign_processes": total - anomalous_count,
+                "any_malware": anomalous_count > 0,
+            },
+            "processes": process_results,
         }
 
-        if not instances:
-            results["warning"] = (
-                "No process execution produced (events empty, or every trace had < min_events=3 events)."
-            )
-            return results
+    def scan_local_machine(
+        self,
+        max_events: int = 1000,
+        min_events: int = 3,
+        max_events_per_process: int = 2000,
+        etw_capture_seconds: float = 2.0,
+    ) -> dict[str, Any]:
+        """Extract local host Sysmon + ETW logs, normalize, group, and score with HMM."""
+        hostname = socket.gethostname()
 
-        if include_hmm:
-            hmm_preds, hmm_scores, hmm_latency = self.hmm_detector.predict(instances)
-            results["SemiSupervised_HMM"] = {
-                "predictions": hmm_preds.astype(int).tolist(),
-                "anomaly_scores": [round(float(s), 4) for s in hmm_scores],
-                "threshold": round(self.hmm_detector.threshold, 4),
-                "any_malware": bool(hmm_preds.any()),
-                "avg_latency_ms": round(hmm_latency, 4),
-            }
+        # 1. Extract and read back Sysmon + ETW logs from the local computer
+        sysmon_raw, sysmon_status = extract_sysmon_events(max_events=max_events)
+        etw_raw, etw_status = extract_etw_events(
+            max_events=max_events,
+            capture_seconds=etw_capture_seconds,
+        )
 
-        if include_dbscan:
-            X = self._unlabeled_matrix(instances)
-            model = self.dbscan_detector.model
-            # Score WITHOUT refitting clustering on user data: reuse trained core samples.
-            db_preds = self._predict_dbscan(X)
-            db_scores = model.anomaly_scores(X)
-            results["Unsupervised_DBSCAN"] = {
-                "predictions": db_preds.astype(int).tolist(),
-                "anomaly_scores": [round(float(s), 4) for s in db_scores],
-                "eps": model.eps,
-                "min_samples": model.min_samples,
-                "any_malware": bool(db_preds.any()),
-            }
+        raw_records = sysmon_raw + etw_raw
+        normalized = [
+            normalize_host_record(rec, session_id=str(rec.get("computer") or hostname))
+            for rec in raw_records
+        ]
+        instances = group_events_by_process(
+            normalized,
+            min_events=min_events,
+            max_events=max_events_per_process,
+        )
 
-        return results
+        # 2. Automatic Windows fallback if Sysmon & privileged ETW yielded no process traces
+        snapshot_status: dict[str, Any] | None = None
+        if not instances and sys.platform == "win32":
+            snap_raw, snapshot_status = extract_windows_process_telemetry()
+            if snap_raw:
+                raw_records.extend(snap_raw)
+                normalized.extend(
+                    normalize_host_record(rec, session_id=str(rec.get("computer") or hostname))
+                    for rec in snap_raw
+                )
+                instances = group_events_by_process(
+                    normalized,
+                    min_events=min_events,
+                    max_events=max_events_per_process,
+                )
 
-    def _predict_dbscan(self, X: np.ndarray) -> np.ndarray:
-        """Noise prediction against FROZEN core samples (no refit on user data)."""
-        model = self.dbscan_detector.model
-        if model.core_samples_ is None or len(model.core_samples_) == 0:
-            return np.zeros(X.shape[0], dtype=int)
-        from sklearn.metrics import pairwise_distances
+        # 3. Score grouped process instances with the frozen Semi-Supervised HMM
+        scoring = self.score_instances(instances)
 
-        dists = pairwise_distances(X, model.core_samples_, metric="euclidean")
-        # noise (-1) <=> min distance to any core sample > eps  <=> anomaly 1
-        return (np.min(dists, axis=1) > model.eps).astype(int)
+        response: dict[str, Any] = {
+            "host": {
+                "hostname": hostname,
+                "platform": platform.platform(),
+            },
+            "extraction": {
+                "sysmon": sysmon_status,
+                "etw": etw_status,
+                "fallback_snapshot": snapshot_status,
+            },
+            "pipeline": {
+                "raw_events_read": len(raw_records),
+                "normalized_events": len(normalized),
+                "processes_grouped": len(instances),
+                "min_events": min_events,
+            },
+            **scoring,
+        }
+        return response
 
 
-def train_models(
+def train_hmm_service(
     benign_path: Path = BENIGN_BASELINE_PATH,
     benign_cape_dir: Path = BENIGN_CAPE_DIR,
-    training_malware_dir: Path = TRAINING_MALWARE_DIR,
-) -> ArgusModels:
-    """Train once at startup.
-
-    - HMM: labeled benign CAPEv2/baseline traces ONLY + validation threshold.
-    - DBSCAN feature extractor + clustering: fit ONLY on the training baseline.
-    """
-    # ---- benign training events -------------------------------------------------
+) -> ArgusHMMService:
+    """Train and calibrate the Semi-Supervised Categorical HMM once at startup."""
     benign_events = ensure_benign_baseline(output_path=benign_path)
 
-    # Optional known-good CAPEv2 reports (TRAINING ONLY, never user submissions)
     if benign_cape_dir.exists():
-        # Known-good CAPEv2 reports are TRAINING-ONLY. Label their events benign.
         for report_path in sorted(benign_cape_dir.glob("*.json")):
-            import json
-
             try:
                 report = json.loads(report_path.read_text(encoding="utf-8"))
             except (json.JSONDecodeError, OSError):
@@ -135,55 +192,13 @@ def train_models(
                 report, sample_id=report_path.stem[:12], label="benign"
             )
 
-    benign_instances = group_events_by_process(benign_events)
-    benign_instances = [i for i in benign_instances if i.label == "benign"]
+    benign_instances = [
+        inst for inst in group_events_by_process(benign_events) if inst.label == "benign"
+    ]
+    benign_train, benign_val, _ = split_benign_by_session(benign_instances)
 
-    benign_train, benign_val, _benign_test = split_benign_by_session(benign_instances)
-
-    # ---- HMM: fit on labeled benign ONLY + calibrate tau on benign validation --
     hmm = SemiSupervisedProcessHMM(n_components=4, n_iter=15).fit(benign_train)
     hmm_detector = SemiSupervisedHMMDetector(hmm, percentile=95.0)
     hmm_detector.calibrate_threshold(benign_val)
 
-    # ---- DBSCAN: fit transformer + clustering ONLY on training baseline ---------
-    extractor = DBSCANFeatureExtractor()
-    model = UnsupervisedProcessDBSCAN(eps=3.5, min_samples=3)
-    dbscan_detector = UnsupervisedDBSCANDetector(extractor, model)
-
-    train_pool = benign_train + benign_val  # training data only; no test, no user samples
-    X_train = extractor.fit_transform(train_pool)
-    model.fit_predict(X_train)
-
-    return ArgusModels(hmm_detector=hmm_detector, dbscan_detector=dbscan_detector)
-
-
-def instances_from_cape(
-    report: dict[str, Any],
-    sample_id: str,
-    min_events: int = 3,
-    max_events: int = 2000,
-) -> list[ProcessInstance]:
-    """CAPEv2 report -> normalized events -> grouped processes. NEVER trains; score-only."""
-    events = parse_cape_report(report, sample_id=sample_id, label="unknown")  # label ignored at scoring
-    return group_events_by_process(events, min_events=min_events, max_events=max_events)
-
-
-def instances_from_events(
-    events: list[dict[str, Any]],
-    min_events: int = 3,
-    max_events: int = 2000,
-) -> list[ProcessInstance]:
-    """Already-normalized 25-field events -> grouped processes. NEVER trains; score-only."""
-    return group_events_by_process(events, min_events=min_events, max_events=max_events)
-
-
-def instances_from_events_jsonl(
-    jsonl_text: str,
-    min_events: int = 3,
-    max_events: int = 2000,
-) -> list[ProcessInstance]:
-    """JSONL of normalized events -> grouped processes. NEVER trains; score-only."""
-    import json
-
-    events = [json.loads(line) for line in jsonl_text.splitlines() if line.strip()]
-    return instances_from_events(events, min_events=min_events, max_events=max_events)
+    return ArgusHMMService(hmm_detector=hmm_detector)
