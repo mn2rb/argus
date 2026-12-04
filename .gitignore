@@ -29,6 +29,7 @@ ENV/
 # Environment variables & secrets
 .env
 .env.*
+!.env.example
 
 # IDE & OS files
 .vscode/

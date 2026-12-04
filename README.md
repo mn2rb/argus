@@ -130,7 +130,13 @@ python3 main.py
 
 ### 3. Run Local Host Scanner Server (Windows)
 
-Start the FastAPI server and call the single endpoint `GET /api/v1/scan` to extract live Sysmon and ETW logs directly from your Windows machine, run them through the Argus pipeline, and score every process with the trained Semi-Supervised HMM model:
+Copy `.env.example` to `.env` and pick the model you want to run (`best` automatically benchmarks and picks the highest-F1 model, or choose `hmm` / `dbscan` directly):
+
+```env
+ARGUS_MODEL=best
+```
+
+Start the FastAPI server and call the single endpoint `GET /api/v1/scan` to extract live Sysmon and ETW logs directly from your Windows machine, run them through the Argus pipeline, and score every process with the configured model:
 
 ```bash
 uvicorn server.server:app --host 0.0.0.0 --port 8000
