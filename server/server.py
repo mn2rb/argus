@@ -3,23 +3,23 @@
 Exposes a single on-demand endpoint (``GET /api/v1/scan``) that extracts live
 Sysmon and ETW logs directly from the local Windows host, runs them through the
 Argus normalization and process-grouping pipeline, and scores every process
-execution with the model configured in ``.env`` (``ARGUS_MODEL=best|hmm|dbscan``).
+execution with the model exported by offline training.
 """
 
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException, Query
 
-from server.ml_service import ArgusScannerService, train_scanner_service
+from server.ml_service import ArgusScannerService, load_scanner_service
 
 SERVICE: ArgusScannerService | None = None
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    """Load .env, select and train the configured model once at startup."""
+    """Load the model exported by offline training."""
     global SERVICE
-    SERVICE = train_scanner_service()
+    SERVICE = load_scanner_service()
     yield
 
 

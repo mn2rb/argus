@@ -19,12 +19,116 @@
 
 ## Overview
 
+The Argus workflow starts with data collection and preparation. [`prepare_dataset.py`](scripts/prepare_dataset.py) organizes
+existing reports, and [`capture_benign.py`](scripts/capture_benign.py) adds known-benign
+Windows runs to the same training folders. [`train.py`](scripts/train.py) compares and
+exports the detectors. [`main.py`](main.py) starts the scanner and loads the
+exported model when the server starts.
+
 **Argus** is a host-based Windows anomaly and malware detection pipeline that ingests process telemetry from **Sysmon**, **ETW**, and **CAPEv2** sandbox reports, normalizes events into a unified schema, groups them into isolated process execution instances `(session_id, source_pid, process_start_time)`, and benchmarks two distinct machine learning paradigms side by side:
 
 1. **Semi-Supervised Categorical HMM (`models/hmm_model.py`)**: Trained exclusively on **labeled benign** sequential event streams using Baum-Welch EM and calibrated on a held-out labeled benign validation set.
-2. **Unsupervised DBSCAN (`models/dbscan_model.py`)**: Clusters **unlabeled** 54-dimensional numerical behavioral vectors (`StandardScaler` + event frequency rates + TF-IDF transition bigrams + process context) and isolates low-density outliers (`label = -1`) without using ground-truth labels.
+2. **Unsupervised DBSCAN (`models/dbscan_model.py`)**: Clusters **unlabeled** numerical behavioral vectors (`StandardScaler` + event frequency rates + TF-IDF transition bigrams) and isolates low-density outliers (`label = -1`) without using ground-truth labels.
 
 ---
+
+## Run Argus
+
+### 1. Install dependencies
+
+Run the commands in this guide from the repository root.
+
+```bash
+pip install -r requirements.txt
+```
+
+### 2. Prepare training data
+
+The malware traces used for offline training and evaluation come from
+[WinMET Volume 2](https://zenodo.org/records/16414116/files/WinMET_volume_2.7z?download=1),
+a collection of Windows malware execution reports generated with the CAPE sandbox.
+The dataset was published by Raducu, Villagrasa-Labrador, Rodríguez, and Álvarez
+on [Zenodo](https://doi.org/10.5281/zenodo.12647555).
+
+Place the downloaded WinMET reports in `dataset/` and prepare its training split.
+
+```bash
+python -m scripts.prepare_dataset --winmet
+```
+
+The script writes compact files under `dataset/data/malware/` and
+`dataset/data/benign/`. It creates both folders, preserves the source reports,
+and prints the number of reports in each class. WinMET supplies malware reports.
+For another dataset, omit `--winmet`. The script uses explicit binary labels
+and malware family metadata. You can also pass `--labels labels.json`, a JSON
+object mapping report filenames without their extensions to `"benign"` or
+`"malware"`. For a separate benign collection, use
+`--source path/to/reports --output dataset/data --labels labels.json`.
+
+#### Compact raw CAPEv2 reports
+
+```bash
+python -m scripts.train --compact dataset
+python -m scripts.train --compact dataset --delete-originals
+```
+
+Run the first command to inspect the compact files. The second command can
+reclaim disk space by deleting each raw JSON only after its replacement has
+been written and verified. Keep the source archive if you may need to extract
+new features later. Compaction retains ordered event types and basic process
+metadata. It discards details such as API arguments and keeps the first 2,000
+cleaned events per process. Training reads both formats and prefers the raw
+report when both versions of a file exist.
+
+Use `--compact path/to/benign/reports` separately for verified benign CAPEv2 reports.
+The WinMET reports in `dataset/` remain malware data.
+
+#### Capture benign runs on Windows
+
+With Sysmon configured, run the capture command on a known-clean Windows
+host and use your normal applications during the recording window. Live kernel
+ETW requires an Administrator terminal.
+
+```powershell
+python -m scripts.capture_benign
+```
+
+The command records for 15 minutes by default. Use `--seconds` for a
+shorter capture. It saves the observed process traces in one session file in `dataset/data/benign/`. Capture coverage depends on
+your Windows logging configuration and event limits. To target one executable
+and its observed descendants instead, pass its path and arguments after `--`.
+Collect at least three usable sessions across different applications and normal
+workloads. Copy the benign folder to the training machine if needed.
+
+### 3. Train and export the model
+
+Training requires at least three usable benign report sessions for fitting,
+calibration, and evaluation. Pass `--benign-dir` or `--malware-dir` to override
+the prepared folder locations.
+
+```bash
+python -m scripts.train
+```
+
+Both models are evaluated on the same held-out benign and malware traces. DBSCAN fits on
+the benign reference pool without passing labels to the clustering algorithm.
+Training exports the detector with the highest F1 to `models/best_model.joblib`.
+Set `ARGUS_MODEL_PATH` in `.env` to configure the artifact location.
+
+### 4. Start the Windows scanner
+
+Copy the exported artifact to the Windows machine and run:
+
+```bash
+python main.py
+curl http://127.0.0.1:8000/api/v1/scan
+```
+
+The same artifact can be copied to multiple Windows hosts. Both detectors score the
+normalized event behavior of each process, independent of its executable name or
+local identifiers. The server loads the artifact at startup. Each scan collects local Sysmon
+and ETW events, applies the same process-trace cleanup used during training,
+and returns ranked anomaly scores as JSON.
 
 ## Architecture Pipeline
 
@@ -40,8 +144,8 @@
              ├─────────────────────────────────────────────┐
              ▼                                             ▼
     [hmm_sequences.py]                            [dbscan_features.py]
-    Variable-length ordered integer tokens        Fixed-length 54-D scaled vector
-    O = [o_1, o_2, ..., o_T] + lengths            11 Event Rates + 35 TF-IDF Bigrams + 8 Context
+    Variable-length ordered integer tokens        Fixed-length scaled event vector
+    O = [o_1, o_2, ..., o_T] + lengths            11 Event Rates + up to 35 TF-IDF Bigrams
     (Fed ONLY labeled benign for training)        (Fed unlabeled pool without class labels)
              │                                             │
              ▼                                             ▼
@@ -63,110 +167,47 @@ See **[`docs/architecture.md`](docs/architecture.md)** for the full layer-by-lay
 | Property | Semi-Supervised HMM ([`docs/HMM.md`](docs/HMM.md)) | Unsupervised DBSCAN ([`docs/DBSCAN.md`](docs/DBSCAN.md)) |
 |---|---|---|
 | **Learning Paradigm** | **Semi-Supervised** (requires labeled benign train + val) | **Unsupervised** (clusters unlabeled vectors; no labels used) |
-| **Data Shape Fed** | Variable-length ordered 1-D token sequence `O = [o_1, ..., o_T]` + `lengths` | Fixed-length 2-D numeric matrix `X` of shape `(N, 54)` |
-| **Features Used** | Categorical `event_type` IDs (`1..13`) in exact temporal order | 11 normalized event rates + 35 TF-IDF transition bigrams + 8 process-context features |
+| **Data Shape Fed** | Variable-length ordered 1-D token sequence `O = [o_1, ..., o_T]` + `lengths` | Fixed-length 2-D numeric matrix `X` with one row per process |
+| **Features Used** | Categorical `event_type` IDs (`1..13`) in exact temporal order | 11 normalized event rates + up to 35 TF-IDF transition bigrams |
 | **Anomaly Score** | Length-normalized negative log-likelihood: `-log P(O \| λ_benign) / T` | Minimum Euclidean distance to discovered core samples |
 | **Decision Rule** | `score > τ` (where `τ` is the 95th percentile on labeled benign validation) | Density outlier `cluster_label == -1` (distance `> eps`) |
 
 ---
 
-## Project Structure
+## Contributor Map
 
-```text
-argus/
-├── README.md
-├── requirements.txt
-├── main.py                         # End-to-end pipeline & model comparison
-├── data/
-│   ├── raw/                        # Raw Sysmon/ETW JSONL dumps
-│   ├── normalized/                 # Normalized common-schema events
-│   ├── benign/                     # Benign process execution traces
-│   └── malware/                    # Normalized malware traces
-├── dataset/                        # Pre-collected CAPEv2 malware JSON reports (10 families)
-├── collection/
-│   ├── sysmon_collector.py         # Automatic all-process Windows Sysmon collector
-│   └── etw_collector.py            # ETW provider JSONL loader & mapping
-├── preprocessing/
-│   ├── event_parser.py             # Normalizes Sysmon & CAPEv2 events into common schema
-│   ├── process_grouper.py          # Groups events by (session_id, source_pid, process_start_time)
-│   ├── hmm_sequences.py            # Ordered categorical sequences + lengths for HMM
-│   └── dbscan_features.py          # 54-D numeric vector (rates + TF-IDF bigrams + context)
-├── models/
-│   ├── hmm_model.py                # Semi-Supervised Categorical HMM (Baum-Welch + Forward)
-│   └── dbscan_model.py             # Unsupervised DBSCAN density clustering
-├── detection/
-│   ├── hmm_detector.py             # Labeled benign validation threshold calibration & scoring
-│   └── dbscan_detector.py          # Unlabeled density outlier detection (noise = -1)
-├── evaluation/
-│   ├── metrics.py                  # Precision, Recall, F1, FPR, latency, per-family breakdown
-│   └── compare_models.py           # Side-by-side Semi-Supervised HMM vs Unsupervised DBSCAN
-├── server/
-│   └── server.py                   # FastAPI telemetry ingestion server
-└── docs/
-    ├── logo.png                    # Argus project logo (transparent background)
-    ├── architecture.md             # Full system architecture & layer specification
-    ├── design.md                   # Pipeline overview & paradigm comparison
-    ├── DBSCAN.md                   # Unsupervised DBSCAN 54-D features & data feed
-    └── HMM.md                      # Semi-Supervised HMM sequential features & data feed
-```
+| File | What it does and where to help |
+|---|---|
+| [`train.py`](scripts/train.py) | Loads CAPEv2 reports and compact traces, splits benign traces by session, compares detectors, and exports the highest-F1 model. Improve dataset coverage, split reproducibility, or experiment reporting here. |
+| [`prepare_dataset.py`](scripts/prepare_dataset.py) | Builds the compact benign and malware training folders from CAPEv2 labels or an explicit label manifest. |
+| [`capture_benign.py`](scripts/capture_benign.py) | Records Windows process activity from Sysmon and ETW for benign training. |
+| [`main.py`](main.py) | Starts the local server on port 8000. Change how the service runs here. |
+| [`server/server.py`](server/server.py) | Defines scan parameters and loads the scanner at startup. Change API behavior here. |
+| [`server/ml_service.py`](server/ml_service.py) | Loads the artifact, calls the collectors, scores processed traces, and formats the response. Improve error handling or scan reporting here. |
+| [`collection/sysmon_collector.py`](collection/sysmon_collector.py) | Reads the Windows Sysmon event channel. Improve event coverage and collection diagnostics here. |
+| [`collection/etw_collector.py`](collection/etw_collector.py) | Captures and reads Windows ETW events. Improve provider coverage and capture reliability here. |
+| [`preprocessing/event_parser.py`](preprocessing/event_parser.py) | Maps CAPEv2, Sysmon, and ETW records to a common event vocabulary. Add or correct mappings using representative records from both training and live sources. |
+| [`preprocessing/process_grouper.py`](preprocessing/process_grouper.py) | Filters malformed and duplicate events, orders them, and groups them into bounded process traces. Check both training and live behavior when changing this. |
+| [`preprocessing/hmm_sequences.py`](preprocessing/hmm_sequences.py) | Converts ordered events to integer tokens for the HMM. Retrain after vocabulary changes. |
+| [`preprocessing/dbscan_features.py`](preprocessing/dbscan_features.py) | Fits and applies normalized event rates, TF-IDF event pairs, and scaling. Keep feature changes independent of host identifiers and retrain after changes. |
+| [`models/hmm_model.py`](models/hmm_model.py) and [`detection/hmm_detector.py`](detection/hmm_detector.py) | Learn benign event sequences, calibrate the anomaly threshold, and score new traces. |
+| [`models/dbscan_model.py`](models/dbscan_model.py) and [`detection/dbscan_detector.py`](detection/dbscan_detector.py) | Learn dense reference clusters and score new traces by distance to a core sample. |
+| [`evaluation/compare_models.py`](evaluation/compare_models.py) and [`evaluation/metrics.py`](evaluation/metrics.py) | Set the model parameters and compute precision, recall, F1, false-positive rate, latency, and per-family results. Compare changes on the same held-out reports. |
+| [`models/model_io.py`](models/model_io.py) | Saves and loads the versioned `.joblib` artifact. Update the format version for incompatible changes. |
+| [`.env.example`](.env.example), [`requirements.txt`](requirements.txt), and [`.gitignore`](.gitignore) | Document the artifact path, declare dependencies, and exclude local data and artifacts from Git. |
 
----
+## How to Help With Training
 
-## Installation & Usage
-
-### 1. Install Dependencies
-
-```bash
-pip install -r requirements.txt
-```
-
-### 2. Run End-to-End Evaluation Pipeline
-
-Trains the Semi-Supervised HMM on labeled benign sessions, runs Unsupervised DBSCAN on the unlabeled feature pool, and prints the comparative JSON evaluation report across benign and CAPEv2 malware executions:
-
-```bash
-python3 main.py
-```
-
-### 3. Run Local Host Scanner Server (Windows)
-
-Copy `.env.example` to `.env` and pick the model you want to run (`best` automatically benchmarks and picks the highest-F1 model, or choose `hmm` / `dbscan` directly):
-
-```env
-ARGUS_MODEL=best
-```
-
-Start the FastAPI server and call the single endpoint `GET /api/v1/scan` to extract live Sysmon and ETW logs directly from your Windows machine, run them through the Argus pipeline, and score every process with the configured model:
-
-```bash
-uvicorn server.server:app --host 0.0.0.0 --port 8000
-```
-
-Then trigger a scan:
-
-```bash
-curl http://localhost:8000/api/v1/scan
-```
-
----
-
-## Benchmark Results (`python3 main.py`)
-
-Evaluated on **57 test process executions** (18 held-out benign executions + 39 malware process executions across 10 malware families):
-
-| Metric | Semi-Supervised HMM | Unsupervised DBSCAN |
-|---|---|---|
-| **Precision** | **96.67%** | 93.10% |
-| **Recall** | **74.36%** | 69.23% |
-| **F1-Score** | **84.06%** | 79.41% |
-| **False Positive Rate (FPR)** | **5.56%** (1/18) | 11.11% (2/18) |
-| **Avg Latency per Process** | 0.78 ms | **0.41 ms** |
-
----
+1. **Contribute known-benign traces.** Use `capture_benign.py` on Windows or prepare labeled CAPEv2 reports with `prepare_dataset.py`. Collect independent runs across applications, workloads, and Windows versions. Record the capture conditions and how the benign label was verified.
+2. **Run a comparison.** Use the same report set and splits for the baseline and your change. Include the command, report or session counts, F1, false-positive rate, latency, and any per-family regressions in your pull request. Keep repeated runs of the same sample together when revising the split strategy.
+3. **Validate on Windows.** Load the exported model and scan normal workloads on different hosts. Report collector status, missing event types, and false positives with a sanitized example. CAPEv2 and live telemetry can observe different events for the same workload.
+4. **Share source changes and aggregate results.** Keep raw reports, host logs, and exported models out of Git. Share a small sanitized example when it helps reproduce a parsing or scoring issue.
 
 ## Documentation
 
+- [Pipeline guide](docs/pipeline.md) follows the training and live-scan data flows.
+- [Production readiness checklist](docs/tasks.md) tracks release gaps and completion criteria.
 - **[`docs/architecture.md`](docs/architecture.md)** — Complete system architecture, data schemas, dual feature engineering branches, and detection workflows.
 - **[`docs/HMM.md`](docs/HMM.md)** — Mathematical formulation and sequential token representation for the Semi-Supervised Categorical HMM.
-- **[`docs/DBSCAN.md`](docs/DBSCAN.md)** — 54-D feature extraction and density-based outlier detection for Unsupervised DBSCAN.
+- **[`docs/DBSCAN.md`](docs/DBSCAN.md)** — Behavioral feature extraction and density-based outlier detection for Unsupervised DBSCAN.
 - **[`docs/design.md`](docs/design.md)** — Concise pipeline summary and model paradigm comparison.

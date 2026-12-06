@@ -21,6 +21,15 @@ class UnsupervisedDBSCANDetector:
         self.extractor = extractor
         self.model = model
 
+    def fit(self, instances: list[ProcessInstance]) -> None:
+        self.model.fit_predict(self.extractor.fit_transform(instances))
+
+    def predict(self, instances: list[ProcessInstance]) -> tuple[np.ndarray, np.ndarray, float]:
+        started = time.perf_counter()
+        scores = self.model.anomaly_scores(self.extractor.transform(instances))
+        latency = (time.perf_counter() - started) * 1000 / max(len(instances), 1)
+        return (scores > self.model.eps).astype(int), scores, latency
+
     def fit_predict_unlabeled(
         self,
         unlabeled_pool: list[ProcessInstance],
