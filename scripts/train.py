@@ -1,8 +1,10 @@
 """Train and compare Argus detectors using labeled CAPEv2 reports."""
 
 import argparse
+from collections import defaultdict
 from datetime import datetime, timezone
 import json
+import logging
 from pathlib import Path
 
 from evaluation.compare_models import train_and_compare
@@ -14,6 +16,9 @@ from preprocessing.event_parser import (
     write_compact_report,
 )
 from server.ml_service import resolve_model_path
+
+
+logger = logging.getLogger(__name__)
 
 
 def compact_reports(directory: Path, delete_originals: bool) -> None:
@@ -37,6 +42,10 @@ def main() -> None:
     parser.add_argument("--malware-dir", type=Path, default=Path("dataset/data/malware"))
     parser.add_argument("--benign-dir", type=Path, default=Path("dataset/data/benign"))
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--hmm-states", type=int, nargs="+", default=[2, 4, 6],
+                        help="Hidden-state counts to compare on benign calibration data.")
+    parser.add_argument("--hmm-percentile", type=float,
+                        help="Use benign-only threshold calibration at this percentile.")
     parser.add_argument("--compact", type=Path)
     parser.add_argument("--delete-originals", action="store_true")
     args = parser.parse_args()
@@ -47,23 +56,75 @@ def main() -> None:
     if args.delete_originals:
         parser.error("--delete-originals requires --compact.")
 
-    benign = load_cape_instances(args.benign_dir, label="benign")
+    if any(states < 1 for states in args.hmm_states):
+        parser.error("--hmm-states requires positive integers.")
+    if args.hmm_percentile is not None and not 0 < args.hmm_percentile < 100:
+        parser.error("--hmm-percentile must be between 0 and 100.")
+
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s",
+                        datefmt="%H:%M:%S")
+
+    def load_reports(directory: Path, label: str):
+        def progress(processed: int, total: int, traces: int) -> None:
+            if processed == total or processed % 250 == 0:
+                logger.info("Loaded %s reports %d/%d | %d usable traces", label, processed, total, traces)
+
+        logger.info("Reading %s reports from %s", label, directory)
+        return load_cape_instances(directory, label=label, progress_callback=progress)
+
+    benign = load_reports(args.benign_dir, "benign")
     sessions = sorted({instance.session_id for instance in benign})
     if len(sessions) < 3:
         parser.error(f"Need three usable benign CAPEv2 reports in {args.benign_dir}.")
 
-    malware = load_cape_instances(args.malware_dir, label="malware")
+    malware = load_reports(args.malware_dir, "malware")
     if not malware:
         parser.error(f"No usable malware CAPEv2 traces in {args.malware_dir}.")
     if set(sessions).intersection(instance.session_id for instance in malware):
         parser.error("Overlapping report IDs.")
 
-    train_end = max(1, int(len(sessions) * 0.6))
-    validation_end = train_end + max(1, int(len(sessions) * 0.2))
-    splits = [sessions[:train_end], sessions[train_end:validation_end], sessions[validation_end:]]
-    train, validation, test = ([item for item in benign if item.session_id in split] for split in splits)
+    by_session = defaultdict(list)
+    for trace in benign:
+        by_session[trace.session_id].append(trace)
+    event_coverage = {
+        session: len({event["event_type"] for trace in traces for event in trace.events})
+        for session, traces in by_session.items()
+    }
+    # Spread the observed event coverage across partitions while keeping sessions intact.
+    ordered = sorted(sessions, key=lambda session: (event_coverage[session],
+                                                   len(by_session[session]), session))
+    partitions = ("fit", "calibration", "test", "fit", "fit")
+    split_sessions = {partition: [] for partition in partitions}
+    for index, session in enumerate(ordered):
+        split_sessions[partitions[index % len(partitions)]].append(session)
+    split_traces = {
+        partition: [trace for session in group for trace in by_session[session]]
+        for partition, group in split_sessions.items()
+    }
+    for partition, traces in split_traces.items():
+        logger.info("Benign %s | %d traces across %d sessions",
+                    partition, len(traces), len(split_sessions[partition]))
+    malware_calibration = []
+    malware_test = malware
+    malware_sessions = sorted({trace.session_id for trace in malware})
+    if args.hmm_percentile is None:
+        if len(malware_sessions) < 2:
+            parser.error("Need two usable malware reports for calibration and testing, or use --hmm-percentile.")
+        # Take roughly one report in five for calibration, keeping all its traces together.
+        calibration_ids = set(malware_sessions[::5])
+        malware_calibration = [trace for trace in malware if trace.session_id in calibration_ids]
+        malware_test = [trace for trace in malware if trace.session_id not in calibration_ids]
+        logger.info("Malware split | calibration %d traces (%d reports) | test %d traces (%d reports)",
+                    len(malware_calibration), len(calibration_ids),
+                    len(malware_test), len(malware_sessions) - len(calibration_ids))
 
-    report, detectors = train_and_compare(train, validation, test + malware, return_detectors=True)
+    report, detectors = train_and_compare(
+        split_traces["fit"], split_traces["calibration"], split_traces["test"] + malware_test,
+        return_detectors=True,
+        hmm_states=tuple(dict.fromkeys(args.hmm_states)),
+        hmm_percentile=args.hmm_percentile or 95.0,
+        malware_calibration=malware_calibration,
+    )
     f1 = {
         "hmm": report["SemiSupervised_HMM"]["f1_score"],
         "dbscan": report["Unsupervised_DBSCAN"]["f1_score"],
@@ -79,6 +140,7 @@ def main() -> None:
         },
         resolve_model_path(model_path=args.output),
     )
+    logger.info("Exported %s to %s", selected.upper(), path)
     print(json.dumps({**report, "selected_model": selected, "artifact_path": str(path)}, indent=2))
 
 

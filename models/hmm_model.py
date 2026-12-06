@@ -1,6 +1,12 @@
+import logging
+from time import perf_counter
+
 import numpy as np
 from preprocessing.hmm_sequences import NUM_EVENT_TYPES, build_hmm_dataset, instance_to_sequence
 from preprocessing.process_grouper import ProcessInstance
+
+
+logger = logging.getLogger(__name__)
 
 
 class SemiSupervisedProcessHMM:
@@ -18,15 +24,17 @@ class SemiSupervisedProcessHMM:
         self,
         n_components: int = 4,
         n_features: int = NUM_EVENT_TYPES,
-        n_iter: int = 15,
+        n_iter: int = 50,
         smoothing: float = 1e-3,
         random_state: int = 42,
+        max_repeat: int = 16,
     ):
         self.n_components = n_components
         self.n_features = n_features
         self.n_iter = n_iter
         self.smoothing = smoothing
         self.random_state = random_state
+        self.max_repeat = max_repeat
 
         self.startprob_: np.ndarray | None = None
         self.transmat_: np.ndarray | None = None
@@ -34,7 +42,8 @@ class SemiSupervisedProcessHMM:
 
     def fit(self, labeled_benign_instances: list[ProcessInstance]) -> "SemiSupervisedProcessHMM":
         benign_only = [inst for inst in labeled_benign_instances if inst.label == "benign"]
-        X, lengths = build_hmm_dataset(benign_only)
+        max_repeat = getattr(self, "max_repeat", None)
+        X, lengths = build_hmm_dataset(benign_only, max_repeat)
         if len(lengths) == 0:
             raise ValueError("SemiSupervisedProcessHMM requires labeled benign sequences.")
 
@@ -53,7 +62,12 @@ class SemiSupervisedProcessHMM:
             sequences.append(flat[idx : idx + L])
             idx += L
 
-        for _ in range(self.n_iter):
+        logger.info("HMM fit on %d benign traces and %d events with %d hidden states | repeat cap %s",
+                    len(lengths), X.size, K, max_repeat)
+        for epoch in range(1, self.n_iter + 1):
+            logger.info("HMM epoch %d/%d started", epoch, self.n_iter)
+            started = perf_counter()
+            log_likelihood = 0.0
             start_acc = np.full(K, self.smoothing)
             trans_acc = np.full((K, K), self.smoothing)
             emit_acc = np.full((K, V), self.smoothing)
@@ -61,6 +75,7 @@ class SemiSupervisedProcessHMM:
             for seq in sequences:
                 T = len(seq)
                 alpha, scales = self._forward_scaled(seq, startprob, transmat, emissionprob)
+                log_likelihood += float(np.log(scales).sum())
                 beta = self._backward_scaled(seq, transmat, emissionprob, scales)
 
                 gamma = alpha * beta
@@ -84,6 +99,10 @@ class SemiSupervisedProcessHMM:
             startprob = start_acc / start_acc.sum()
             transmat = trans_acc / trans_acc.sum(axis=1, keepdims=True)
             emissionprob = emit_acc / emit_acc.sum(axis=1, keepdims=True)
+            logger.info(
+                "HMM epoch %d/%d finished in %.2fs | pre-update mean log likelihood per event %.6f",
+                epoch, self.n_iter, perf_counter() - started, log_likelihood / X.size,
+            )
 
         self.startprob_ = startprob
         self.transmat_ = transmat
@@ -123,26 +142,33 @@ class SemiSupervisedProcessHMM:
         T = len(seq)
         K = transmat.shape[0]
         beta = np.zeros((T, K))
-        beta[-1] = 1.0 / scales[-1]
+        beta[-1] = 1.0
 
         for t in range(T - 2, -1, -1):
-            beta[t] = (transmat @ (emissionprob[:, seq[t + 1]] * beta[t + 1])) / scales[t]
+            beta[t] = (transmat @ (emissionprob[:, seq[t + 1]] * beta[t + 1])) / scales[t + 1]
 
         return beta
 
-    def log_probability(self, instance: ProcessInstance) -> float:
+    def encode_sequence(self, instance: ProcessInstance) -> list[int]:
+        # Artifacts trained before repeat limiting retain their original encoding.
+        return instance_to_sequence(instance, getattr(self, "max_repeat", None))
+
+    def _sequence_log_probability(self, sequence: list[int]) -> float:
         if self.startprob_ is None or self.transmat_ is None or self.emissionprob_ is None:
             raise RuntimeError("HMM must be fitted before scoring.")
-        seq = np.array(instance_to_sequence(instance), dtype=int)
-        if len(seq) == 0:
+        if not sequence:
             return 0.0
-        _, scales = self._forward_scaled(seq, self.startprob_, self.transmat_, self.emissionprob_)
-        return float(np.sum(np.log(scales)))
+        _, scales = self._forward_scaled(
+            np.asarray(sequence, dtype=int), self.startprob_, self.transmat_, self.emissionprob_,
+        )
+        return float(np.log(scales).sum())
+
+    def log_probability(self, instance: ProcessInstance) -> float:
+        return self._sequence_log_probability(self.encode_sequence(instance))
 
     def anomaly_score(self, instance: ProcessInstance) -> float:
-        """Return length-normalized negative log-likelihood: -log_prob / num_events."""
-        seq = instance_to_sequence(instance)
-        if not seq:
+        """Return length-normalized negative log likelihood."""
+        sequence = self.encode_sequence(instance)
+        if not sequence:
             return 0.0
-        log_prob = self.log_probability(instance)
-        return float(-log_prob / len(seq))
+        return -self._sequence_log_probability(sequence) / len(sequence)

@@ -5,6 +5,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import Any
 
+from preprocessing.hmm_sequences import EVENT_VOCAB
 from preprocessing.process_grouper import ProcessInstance, group_events_by_process
 
 SYSMON_EVENT_TYPES = {
@@ -350,7 +351,7 @@ def normalize_host_record(
 def _get_arg(arguments: list[dict[str, Any]], *names: str) -> Any:
     lowered = {n.lower() for n in names}
     for arg in arguments or []:
-        if str(arg.get("name", "")).lower() in lowered:
+        if isinstance(arg, dict) and str(arg.get("name", "")).lower() in lowered:
             return arg.get("value")
     return None
 
@@ -374,19 +375,30 @@ def parse_cape_report(
 
     pid_to_name: dict[int, str] = {}
     for p in processes:
+        if not isinstance(p, dict):
+            continue
         pid = p.get("process_id")
         if isinstance(pid, int):
             pid_to_name[pid] = p.get("process_name") or "unknown.exe"
 
     normalized: list[dict[str, Any]] = []
 
-    for proc in processes:
-        pid = proc.get("process_id")
+    process_keys = set()
+    for process_index, proc in enumerate(processes):
+        if not isinstance(proc, dict):
+            continue
+        pid = _parse_int(proc.get("process_id"))
+        if pid is None or pid <= 0:
+            continue
         proc_name = proc.get("process_name") or "unknown.exe"
         proc_path = proc.get("module_path")
-        parent_pid = proc.get("parent_id")
+        parent_pid = _parse_int(proc.get("parent_id"))
         parent_name = pid_to_name.get(parent_pid)
         first_seen = str(proc.get("first_seen") or "0")
+        start_identity = first_seen
+        if first_seen == "0" or (str(pid), first_seen) in process_keys:
+            start_identity = f"{first_seen}#cape-process-{process_index}"
+        process_keys.add((str(pid), first_seen))
         environ = proc.get("environ") if isinstance(proc.get("environ"), dict) else {}
         cmd_line = environ.get("CommandLine") if isinstance(environ, dict) else None
 
@@ -395,10 +407,11 @@ def parse_cape_report(
         start_evt.update({
             "session_id": sample_id,
             "timestamp": first_seen,
+            "call_index": -1,
             "event_id": 1,
             "event_type": "ProcessCreate",
             "source_pid": pid,
-            "process_start_time": first_seen,
+            "process_start_time": start_identity,
             "process_name": proc_name,
             "process_path": proc_path,
             "parent_pid": parent_pid,
@@ -409,7 +422,9 @@ def parse_cape_report(
         })
         normalized.append(start_evt)
 
-        for call in proc.get("calls") or []:
+        for call_index, call in enumerate(proc.get("calls") or []):
+            if not isinstance(call, dict):
+                continue
             api = call.get("api", "")
             mapped = CAPE_API_TO_EVENT.get(api)
             if mapped is None:
@@ -421,10 +436,11 @@ def parse_cape_report(
             evt.update({
                 "session_id": sample_id,
                 "timestamp": str(call.get("timestamp") or first_seen),
+                "call_index": call_index,
                 "event_id": event_id,
                 "event_type": event_type,
                 "source_pid": pid,
-                "process_start_time": first_seen,
+                "process_start_time": start_identity,
                 "process_name": proc_name,
                 "process_path": proc_path,
                 "parent_pid": parent_pid,
@@ -498,17 +514,26 @@ def read_cape_traces(path: Path, label: str, min_events: int, max_events: int) -
     if path.name.endswith(COMPACT_SUFFIX):
         session = path.name.removesuffix(COMPACT_SUFFIX)
         rows = json.loads(gzip.decompress(path.read_bytes()))
-        return [
-            ProcessInstance(
-                session, pid, start, name, label=label,
-                family=family if label == "malware" else "Benign",
-                events=[{"event_type": kind} for kind in kinds[:max_events]],
-                parent_pid=metadata[0].get("parent_pid") if metadata else None,
-                parent_process_start_time=metadata[0].get("parent_process_start_time") if metadata else None,
-            )
-            for pid, start, name, family, kinds, *metadata in rows
-            if len(kinds[:max_events]) >= min_events
-        ]
+        traces = []
+        for row in rows:
+            if not isinstance(row, list) or len(row) < 5 or not isinstance(row[4], list):
+                continue
+            pid, start, name, family, kinds, *metadata = row
+            pid = _parse_int(pid)
+            if pid is None or pid <= 0:
+                continue
+            clean_kinds = [kind for kind in kinds if isinstance(kind, str) and kind in EVENT_VOCAB][:max_events]
+            if len(clean_kinds) < min_events:
+                continue
+            parent = metadata[0] if metadata and isinstance(metadata[0], dict) else {}
+            traces.append(ProcessInstance(
+                session, pid, str(start or "0"), str(name or "unknown.exe"), label=label,
+                family=str(family or "Unknown") if label == "malware" else "Benign",
+                events=[{"event_type": kind} for kind in clean_kinds],
+                parent_pid=_parse_int(parent.get("parent_pid")),
+                parent_process_start_time=parent.get("parent_process_start_time"),
+            ))
+        return traces
 
     with path.open(encoding="utf-8") as stream:
         events = parse_cape_report(json.load(stream), path.stem, label=label)

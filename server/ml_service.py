@@ -113,8 +113,10 @@ class ArgusScannerService:
                 ),
             }
 
+        encode_sequence = instance_to_sequence
         if self.selected_model == "hmm":
             assert self.hmm_detector is not None
+            encode_sequence = self.hmm_detector.model.encode_sequence
             preds, scores, avg_latency_ms = self.hmm_detector.predict(instances)
         elif self.selected_model == "dbscan":
             assert self.dbscan_detector is not None
@@ -125,7 +127,7 @@ class ArgusScannerService:
         process_results: list[dict[str, Any]] = []
         for inst, pred, score in zip(instances, preds, scores):
             is_malware = bool(int(pred) == 1)
-            seq = instance_to_sequence(inst)
+            seq = encode_sequence(inst)
             process_results.append({
                 "pid": inst.source_pid,
                 "process_name": inst.process_name,

@@ -16,9 +16,31 @@ class SemiSupervisedHMMDetector:
         self.percentile = percentile
         self.threshold: float = 0.0
 
-    def calibrate_threshold(self, labeled_benign_val: list[ProcessInstance]) -> float:
+    def calibrate_threshold(
+        self,
+        labeled_benign_val: list[ProcessInstance],
+        labeled_malware_val: list[ProcessInstance] | None = None,
+    ) -> float:
         benign_only = [inst for inst in labeled_benign_val if inst.label == "benign"]
         scores = [self.model.anomaly_score(inst) for inst in benign_only]
+        if labeled_malware_val:
+            malware_scores = [self.model.anomaly_score(inst) for inst in labeled_malware_val
+                              if inst.label == "malware"]
+            if not scores or not malware_scores:
+                raise ValueError("Labeled threshold calibration requires both classes.")
+
+            benign = np.sort(scores)
+            malware = np.sort(malware_scores)
+            observed = np.unique(np.concatenate((benign, malware)))
+            thresholds = np.concatenate(([np.nextafter(observed[0], -np.inf)], observed))
+            true_negative_rate = np.searchsorted(benign, thresholds, side="right") / len(benign)
+            false_negative_rate = np.searchsorted(malware, thresholds, side="right") / len(malware)
+            # Balanced accuracy gives each class equal weight. Prefer fewer false alarms on ties.
+            quality = (true_negative_rate + (1 - false_negative_rate)) / 2
+            best = np.flatnonzero(np.isclose(quality, quality.max(), rtol=0, atol=1e-12))[-1]
+            self.threshold = float(thresholds[best])
+            return self.threshold
+
         self.threshold = float(np.percentile(scores, self.percentile)) if scores else 0.0
         return self.threshold
 
