@@ -27,7 +27,7 @@ exported model when the server starts.
 
 **Argus** is a host-based Windows anomaly and malware detection pipeline that ingests process telemetry from **Sysmon**, **ETW**, and **CAPEv2** sandbox reports, normalizes events into a unified schema, groups them into isolated process execution instances `(session_id, source_pid, process_start_time)`, and benchmarks two distinct machine learning paradigms side by side:
 
-1. **Semi-Supervised Categorical HMM (`models/hmm_model.py`)**: Trained exclusively on **labeled benign** sequential event streams using Baum-Welch EM and calibrated on a held-out labeled benign validation set.
+1. **Semi-Supervised Categorical HMM (`models/hmm_model.py`)**: Trained exclusively on **labeled benign** sequential event streams using Baum-Welch EM with an anomaly threshold calibrated on separate labeled benign and malware reports.
 2. **Unsupervised DBSCAN (`models/dbscan_model.py`)**: Clusters **unlabeled** numerical behavioral vectors (`StandardScaler` + event frequency rates + TF-IDF transition bigrams) and isolates low-density outliers (`label = -1`) without using ground-truth labels.
 
 ---
@@ -110,7 +110,10 @@ the prepared folder locations.
 python -m scripts.train
 ```
 
-Both models are evaluated on the same held-out benign and malware traces. DBSCAN fits on
+Both models are evaluated on the same held-out benign and malware traces. By
+default, the HMM fits benign sequences and uses separate benign and malware
+reports to choose a threshold that maximizes balanced accuracy. Use
+`--hmm-percentile 95` for benign-only threshold calibration. DBSCAN fits on
 the benign reference pool without passing labels to the clustering algorithm.
 Training exports the detector with the highest F1 to `models/best_model.joblib`.
 Set `ARGUS_MODEL_PATH` in `.env` to configure the artifact location.

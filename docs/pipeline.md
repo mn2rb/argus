@@ -28,7 +28,7 @@ calibration, and evaluation groups. Both detectors fit on benign behavior.
 
 | Detector | Inputs | Anomaly decision |
 |---|---|---|
-| Categorical HMM | An ordered sequence of event types | The length-normalized sequence score exceeds the threshold calibrated on benign validation traces. |
+| Categorical HMM | An ordered sequence of event types | The length-normalized sequence score exceeds the threshold calibrated on separate benign and malware traces by default. |
 | DBSCAN | Normalized event rates and TF-IDF event pairs | The vector is farther than the configured radius from a learned core sample. |
 
 Both models score the same held-out benign traces and malware reports.

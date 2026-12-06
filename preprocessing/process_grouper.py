@@ -1,6 +1,8 @@
 import json
 from collections import defaultdict
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from math import isfinite
 from typing import Any
 
 
@@ -26,6 +28,26 @@ class ProcessInstance:
         return (self.session_id, self.source_pid, self.process_start_time)
 
 
+def _event_order(event: dict[str, Any]) -> tuple[int, float]:
+    # CAPEv2 provides the order of calls within each process.
+    call_index = event.get("call_index")
+    if isinstance(call_index, int):
+        return (0, call_index)
+
+    timestamp = str(event["timestamp"])
+    try:
+        value = float(timestamp)
+    except ValueError:
+        try:
+            parsed = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=timezone.utc)
+            value = parsed.timestamp()
+        except (ValueError, OverflowError, OSError):
+            return (2, 0)
+    return (1, value) if isfinite(value) else (2, 0)
+
+
 def group_events_by_process(
     events: list[dict[str, Any]],
     min_events: int = 3,
@@ -35,7 +57,8 @@ def group_events_by_process(
     grouped: dict[tuple[str, int, str], list[dict[str, Any]]] = defaultdict(list)
 
     for evt in events:
-        if not evt.get("event_type") or not evt.get("timestamp"):
+        kind = evt.get("event_type")
+        if not isinstance(kind, str) or not kind.strip() or evt.get("timestamp") in (None, ""):
             continue
         session_id = str(evt.get("session_id") or "default")
         try:
@@ -49,7 +72,7 @@ def group_events_by_process(
 
     instances: list[ProcessInstance] = []
     for (session_id, pid, start_time), evts in grouped.items():
-        evts.sort(key=lambda e: str(e.get("timestamp") or ""))
+        evts.sort(key=_event_order)
         clipped = []
         seen = set()
         for event in evts:

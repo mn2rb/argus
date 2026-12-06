@@ -1,3 +1,5 @@
+import logging
+from time import perf_counter
 from typing import Any
 from detection.dbscan_detector import UnsupervisedDBSCANDetector
 from detection.hmm_detector import SemiSupervisedHMMDetector
@@ -8,39 +10,82 @@ from preprocessing.dbscan_features import DBSCANFeatureExtractor
 from preprocessing.process_grouper import ProcessInstance
 
 
+logger = logging.getLogger(__name__)
+
+
 def train_and_compare(
     benign_train: list[ProcessInstance],
     benign_val: list[ProcessInstance],
     test_instances: list[ProcessInstance],
     *,
     return_detectors: bool = False,
+    hmm_states: tuple[int, ...] = (4,),
+    hmm_percentile: float = 95.0,
+    malware_calibration: list[ProcessInstance] | None = None,
 ) -> dict[str, Any] | tuple[dict[str, Any], dict[str, Any]]:
     """Fit both detectors on reference traces and score the same held-out traces."""
     # 1. Semi-Supervised Categorical HMM (uses labeled benign train + labeled benign val)
-    hmm_model = SemiSupervisedProcessHMM(n_components=4, n_iter=15).fit(benign_train)
-    hmm_detector = SemiSupervisedHMMDetector(hmm_model, percentile=95.0)
-    hmm_threshold = hmm_detector.calibrate_threshold(benign_val)
+    if not benign_val:
+        raise ValueError("HMM calibration requires benign validation traces.")
+    best_loss = float("inf")
+    hmm_model = None
+    for states in hmm_states:
+        candidate = SemiSupervisedProcessHMM(n_components=states).fit(benign_train)
+        loss = sum(candidate.anomaly_score(trace) for trace in benign_val) / len(benign_val)
+        logger.info("HMM %d states | mean benign calibration loss %.6f", states, loss)
+        if loss < best_loss:
+            best_loss = loss
+            hmm_model = candidate
+    if hmm_model is None:
+        raise ValueError("No HMM candidate produced a finite calibration score.")
+    logger.info("HMM selected %d hidden states", hmm_model.n_components)
+    hmm_detector = SemiSupervisedHMMDetector(hmm_model, percentile=hmm_percentile)
+    logger.info("HMM calibrating on %d benign and %d malware traces",
+                len(benign_val), len(malware_calibration or []))
+    hmm_threshold = hmm_detector.calibrate_threshold(benign_val, malware_calibration)
+    logger.info("HMM scoring %d test traces | threshold %.4f", len(test_instances), hmm_threshold)
     hmm_preds, _, hmm_latency = hmm_detector.predict(test_instances)
     hmm_report = compute_metrics(test_instances, hmm_preds, hmm_latency)
-    hmm_report["learning_paradigm"] = "Semi-Supervised (trained & calibrated on labeled benign sequences)"
+    hmm_report["learning_paradigm"] = (
+        "Benign-only HMM fit with labeled benign and malware threshold calibration"
+        if malware_calibration else "Benign-only HMM fit and threshold calibration"
+    )
+    hmm_report["hidden_states"] = hmm_model.n_components
+    hmm_report["epochs"] = hmm_model.n_iter
+    if malware_calibration:
+        hmm_report["calibration_objective"] = "Balanced accuracy"
+    else:
+        hmm_report["calibration_percentile"] = hmm_percentile
     hmm_report["threshold"] = round(hmm_threshold, 4)
+    logger.info("HMM test | F1 %.4f | recall %.4f | false positive rate %.4f",
+                hmm_report["f1_score"], hmm_report["recall"], hmm_report["false_positive_rate"])
 
     # 2. Unsupervised DBSCAN (uses NO labels; clusters unlabeled fixed-length numerical vectors)
     unlabeled_pool = benign_train + benign_val
     extractor = DBSCANFeatureExtractor()
     dbscan_model = UnsupervisedProcessDBSCAN(eps=3.5, min_samples=3)
     dbscan_detector = UnsupervisedDBSCANDetector(extractor, dbscan_model)
+    logger.info("DBSCAN fitting %d reference traces | eps %.1f | min_samples %d",
+                len(unlabeled_pool), dbscan_model.eps, dbscan_model.min_samples)
+    started = perf_counter()
     dbscan_detector.fit(unlabeled_pool)
+    labels = dbscan_model.cluster_labels_
+    logger.info("DBSCAN fit finished in %.2fs | %d clusters | %d noise traces",
+                perf_counter() - started, len(set(labels) - {-1}), (labels == -1).sum())
+    logger.info("DBSCAN scoring %d test traces", len(test_instances))
     dbscan_preds, _, dbscan_latency = dbscan_detector.predict(test_instances)
     dbscan_report = compute_metrics(test_instances, dbscan_preds, dbscan_latency)
     dbscan_report["learning_paradigm"] = "Unsupervised (density clustering on unlabeled feature vectors, noise = -1)"
     dbscan_report["eps"] = dbscan_model.eps
     dbscan_report["min_samples"] = dbscan_model.min_samples
+    logger.info("DBSCAN test | F1 %.4f | recall %.4f | false positive rate %.4f",
+                dbscan_report["f1_score"], dbscan_report["recall"], dbscan_report["false_positive_rate"])
 
     report = {
         "counts": {
             "labeled_benign_train_for_hmm": len(benign_train),
             "labeled_benign_val_for_hmm": len(benign_val),
+            "labeled_malware_val_for_hmm": len(malware_calibration or []),
             "unlabeled_pool_for_dbscan": len(unlabeled_pool),
             "eval_test_total": len(test_instances),
             "eval_test_benign": sum(1 for i in test_instances if i.label == "benign"),
