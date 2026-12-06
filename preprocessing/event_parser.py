@@ -1,6 +1,11 @@
+from collections.abc import Callable
+import gzip
 import json
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import Any
+
+from preprocessing.process_grouper import ProcessInstance, group_events_by_process
 
 SYSMON_EVENT_TYPES = {
     1: "ProcessCreate",
@@ -12,7 +17,7 @@ SYSMON_EVENT_TYPES = {
     8: "RemoteThread",
     10: "ProcessAccess",
     11: "FileCreate",
-    12: "RegistryRead",
+    12: "RegistryWrite",  # Registry object create/delete
     13: "RegistryWrite",
     14: "RegistryWrite",  # RegistryRename -> canonical HMM token
     15: "FileCreate",     # FileCreateStreamHash -> canonical HMM token
@@ -33,9 +38,11 @@ ETW_PROVIDER_EVENT_TYPES = {
     ("Microsoft-Windows-Kernel-File", 26): "FileDelete",
     ("Microsoft-Windows-Kernel-Registry", 1): "RegistryWrite",
     ("Microsoft-Windows-Kernel-Registry", 2): "RegistryRead",
+    ("Microsoft-Windows-Kernel-Registry", 3): "RegistryWrite",
     ("Microsoft-Windows-Kernel-Registry", 4): "RegistryRead",
     ("Microsoft-Windows-Kernel-Registry", 5): "RegistryWrite",
     ("Microsoft-Windows-Kernel-Registry", 6): "RegistryWrite",
+    ("Microsoft-Windows-Kernel-Registry", 7): "RegistryRead",
     ("Microsoft-Windows-Kernel-Network", 10): "NetworkConnect",
     ("Microsoft-Windows-Kernel-Network", 12): "NetworkConnect",
     ("Microsoft-Windows-Kernel-Network", 15): "NetworkConnect",
@@ -353,15 +360,14 @@ def parse_cape_report(
     sample_id: str,
     label: str = "malware",
 ) -> list[dict[str, Any]]:
-    """Normalize a CAPEv2 sandbox JSON report into Section 4 event records per process.
-
-    `label` tags the emitted events (e.g. "malware" for known-bad training samples,
-    "benign" for known-good submissions). The model never uses it for scoring.
-    """
+    """Normalize a labeled CAPEv2 report to common events."""
     family = report.get("avclass_detection")
-    if not family:
-        detections = report.get("detections") or []
-        family = detections[0].get("family", "Unknown") if detections else "Unknown"
+    if not family or str(family).strip().lower() in ("(n/a)", "n/a", "none", ""):
+        detections = report.get("detections")
+        if isinstance(detections, list) and detections and isinstance(detections[0], dict):
+            family = detections[0].get("family") or "Unknown"
+        else:
+            family = "Unknown"
 
     behavior = report.get("behavior") or {}
     processes = behavior.get("processes") or []
@@ -399,7 +405,7 @@ def parse_cape_report(
             "parent_name": parent_name,
             "command_line": cmd_line,
             "label": label,
-            "family": str(family),
+            "family": "Benign" if label == "benign" else str(family),
         })
         normalized.append(start_evt)
 
@@ -425,7 +431,7 @@ def parse_cape_report(
                 "parent_name": parent_name,
                 "command_line": cmd_line,
                 "label": label,
-                "family": str(family),
+                "family": "Benign" if label == "benign" else str(family),
             })
 
             if event_type in ("FileCreate", "FileRead", "FileWrite", "FileDelete"):
@@ -463,3 +469,87 @@ def load_cape_dataset(dataset_dir: str | Path = "dataset") -> list[dict[str, Any
         except (json.JSONDecodeError, OSError):
             continue
     return all_events
+
+
+COMPACT_SUFFIX = ".argus-v1.json.gz"
+
+
+def write_compact_report(target: Path, traces: list[ProcessInstance]) -> None:
+    """Verify and atomically publish the compact training representation."""
+    rows = [
+        [trace.source_pid, trace.process_start_time, trace.process_name, trace.family,
+         [event["event_type"] for event in trace.events],
+         {"parent_pid": trace.parent_pid, "parent_process_start_time": trace.parent_process_start_time}]
+        for trace in traces
+    ]
+    payload = json.dumps(rows, separators=(",", ":")).encode()
+    with NamedTemporaryFile(dir=target.parent, delete=False) as stream:
+        temporary = Path(stream.name)
+    try:
+        temporary.write_bytes(gzip.compress(payload))
+        if gzip.decompress(temporary.read_bytes()) != payload:
+            raise OSError(f"Verification failed for {target}")
+        temporary.replace(target)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def read_cape_traces(path: Path, label: str, min_events: int, max_events: int) -> list[ProcessInstance]:
+    if path.name.endswith(COMPACT_SUFFIX):
+        session = path.name.removesuffix(COMPACT_SUFFIX)
+        rows = json.loads(gzip.decompress(path.read_bytes()))
+        return [
+            ProcessInstance(
+                session, pid, start, name, label=label,
+                family=family if label == "malware" else "Benign",
+                events=[{"event_type": kind} for kind in kinds[:max_events]],
+                parent_pid=metadata[0].get("parent_pid") if metadata else None,
+                parent_process_start_time=metadata[0].get("parent_process_start_time") if metadata else None,
+            )
+            for pid, start, name, family, kinds, *metadata in rows
+            if len(kinds[:max_events]) >= min_events
+        ]
+
+    with path.open(encoding="utf-8") as stream:
+        events = parse_cape_report(json.load(stream), path.stem, label=label)
+    traces = group_events_by_process(events, min_events, max_events)
+    for trace in traces:
+        trace.events = [{"event_type": event["event_type"]} for event in trace.events]
+    return traces
+
+
+def load_cape_instances(
+    dataset_dir: str | Path = "dataset",
+    label: str = "malware",
+    min_events: int = 3,
+    max_events: int = 2000,
+    max_files: int | None = None,
+    progress_callback: Callable[[int, int, int], None] | None = None,
+) -> list[ProcessInstance]:
+    """Load, group, and compact CAPEv2 traces one report at a time."""
+    path = Path(dataset_dir)
+    if not path.exists():
+        return []
+
+    reports = {item.stem: item for item in path.glob("*.json")}
+    if max_events <= 2000:
+        for item in path.glob(f"*{COMPACT_SUFFIX}"):
+            reports.setdefault(item.name.removesuffix(COMPACT_SUFFIX), item)
+    files = [reports[key] for key in sorted(reports)]
+    if max_files is not None and max_files > 0:
+        files = files[:max_files]
+
+    total_files = len(files)
+    all_instances: list[ProcessInstance] = []
+
+    for idx, file_path in enumerate(files, start=1):
+        try:
+            all_instances.extend(read_cape_traces(file_path, label, min_events, max_events))
+        except (OSError, EOFError, ValueError, AttributeError, TypeError):
+            continue
+        finally:
+            if progress_callback is not None:
+                progress_callback(idx, total_files, len(all_instances))
+
+    all_instances.sort(key=lambda inst: inst.instance_key)
+    return all_instances

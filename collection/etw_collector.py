@@ -22,6 +22,7 @@ import sys
 import tempfile
 import time
 import uuid
+from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -34,36 +35,14 @@ from collection.sysmon_collector import (
 RAW_OUTPUT = Path("data/raw/etw_events.jsonl")
 HOSTNAME = socket.gethostname()
 
-ETW_PROVIDER_EVENT_MAP: dict[tuple[str, int], str] = {
-    ("Microsoft-Windows-Kernel-Process", 1): "ProcessCreate",
-    ("Microsoft-Windows-Kernel-Process", 2): "ProcessTerminate",
-    ("Microsoft-Windows-Kernel-Process", 5): "ImageLoad",
-    ("Microsoft-Windows-Kernel-File", 10): "FileCreate",
-    ("Microsoft-Windows-Kernel-File", 11): "FileDelete",
-    ("Microsoft-Windows-Kernel-File", 12): "FileCreate",
-    ("Microsoft-Windows-Kernel-File", 15): "FileRead",
-    ("Microsoft-Windows-Kernel-File", 16): "FileWrite",
-    ("Microsoft-Windows-Kernel-File", 26): "FileDelete",
-    ("Microsoft-Windows-Kernel-Registry", 1): "RegistryWrite",
-    ("Microsoft-Windows-Kernel-Registry", 2): "RegistryRead",
-    ("Microsoft-Windows-Kernel-Registry", 4): "RegistryRead",
-    ("Microsoft-Windows-Kernel-Registry", 5): "RegistryWrite",
-    ("Microsoft-Windows-Kernel-Registry", 6): "RegistryWrite",
-    ("Microsoft-Windows-Kernel-Network", 10): "NetworkConnect",
-    ("Microsoft-Windows-Kernel-Network", 12): "NetworkConnect",
-    ("Microsoft-Windows-Kernel-Network", 15): "NetworkConnect",
-    ("Microsoft-Windows-DNS-Client", 3006): "DnsQuery",
-    ("Microsoft-Windows-DNS-Client", 3008): "DnsQuery",
-    ("Microsoft-Windows-Security-Auditing", 4688): "ProcessCreate",
-    ("Microsoft-Windows-Security-Auditing", 4689): "ProcessTerminate",
-    ("Microsoft-Windows-Security-Auditing", 4656): "FileRead",
-    ("Microsoft-Windows-Security-Auditing", 4657): "RegistryWrite",
-    ("Microsoft-Windows-Security-Auditing", 4663): "FileRead",
-    ("Microsoft-Windows-Security-Auditing", 5156): "NetworkConnect",
-    ("Microsoft-Windows-Security-Auditing", 5158): "NetworkConnect",
-    ("Microsoft-Windows-PowerShell", 4103): "ProcessCreate",
-    ("Microsoft-Windows-PowerShell", 4104): "ProcessCreate",
-}
+# Kernel-File: create/open, read, write, delete path.
+# Kernel-Registry: create, open, query, set and delete keys/values.
+_TRAINING_PROVIDERS = (
+    "Microsoft-Windows-Kernel-Process 0x50 0x4",
+    "Microsoft-Windows-Kernel-Network 0x10 0x4",
+    "Microsoft-Windows-Kernel-File 0x780 0x4",
+    "Microsoft-Windows-Kernel-Registry 0xF700 0x4",
+)
 
 _ETW_CHANNELS: list[tuple[str, str]] = [
     (
@@ -107,6 +86,9 @@ def load_etw_jsonl(file_path: str | Path = RAW_OUTPUT) -> list[dict[str, Any]]:
 def _capture_live_kernel_etw(
     max_events: int = 500,
     capture_seconds: float = 2.0,
+    on_capture_start: Callable[[], None] | None = None,
+    *,
+    include_file_registry: bool = False,
 ) -> tuple[list[dict[str, Any]], str | None]:
     """Capture a short live kernel ETW trace via built-in ``logman`` and read it back.
 
@@ -117,17 +99,22 @@ def _capture_live_kernel_etw(
     etl_path = tmp_dir / f"{session_name}.etl"
     xml_path = tmp_dir / f"{session_name}.xml"
 
-    duration = max(0.5, min(float(capture_seconds), 10.0))
+    providers_path = tmp_dir / f"{session_name}.providers.txt"
+
+    duration = max(0.5, float(capture_seconds))
+    decode_timeout = 300 if duration > 10 else 25
 
     try:
+        provider_args = ["-p", "Microsoft-Windows-Kernel-Process", "0x50"]
+        if include_file_registry:
+            providers_path.write_text("\n".join(_TRAINING_PROVIDERS) + "\n", encoding="ascii")
+            provider_args = ["-pf", str(providers_path)]
         start = subprocess.run(
             [
                 "logman",
                 "start",
                 session_name,
-                "-p",
-                "Microsoft-Windows-Kernel-Process",
-                "0x50",
+                *provider_args,
                 "-o",
                 str(etl_path),
                 "-ow",
@@ -144,23 +131,26 @@ def _capture_live_kernel_etw(
             err = (start.stderr or start.stdout or "").strip()
             return [], f"logman start failed (Administrator privileges required): {err}"
 
-        # Best-effort: attach kernel network provider to the same trace session.
-        subprocess.run(
-            [
-                "logman",
-                "update",
-                session_name,
-                "-p",
-                "Microsoft-Windows-Kernel-Network",
-                "0x10",
-                "-ets",
-            ],
-            capture_output=True,
-            text=True,
-            timeout=10,
-            check=False,
-        )
+        if not include_file_registry:
+            # Best-effort: attach kernel network provider to the same trace session.
+            subprocess.run(
+                [
+                    "logman",
+                    "update",
+                    session_name,
+                    "-p",
+                    "Microsoft-Windows-Kernel-Network",
+                    "0x10",
+                    "-ets",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
+            )
 
+        if on_capture_start is not None:
+            on_capture_start()
         time.sleep(duration)
 
         subprocess.run(
@@ -180,17 +170,24 @@ def _capture_live_kernel_etw(
             f"Get-WinEvent -Path '{safe_etl}' -Oldest -MaxEvents {max_events} "
             f"-ErrorAction Stop | ForEach-Object {{ $_.ToXml() }}"
         )
-        ps_proc = subprocess.run(
-            ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps_cmd],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=25,
-            check=False,
-        )
-        if ps_proc.returncode == 0 and ps_proc.stdout.strip():
-            return parse_events_xml_blob(ps_proc.stdout, source="etw"), None
+        ps_error = ""
+        try:
+            ps_proc = subprocess.run(
+                ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps_cmd],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=decode_timeout,
+                check=False,
+            )
+            if ps_proc.returncode == 0 and ps_proc.stdout.strip():
+                events = parse_events_xml_blob(ps_proc.stdout, source="etw")
+                if events:
+                    return events, None
+            ps_error = ps_proc.stderr
+        except subprocess.TimeoutExpired:
+            ps_error = f"Get-WinEvent timed out after {decode_timeout} seconds."
 
         # Fallback: convert .etl -> XML using built-in tracerpt.exe.
         tr_proc = subprocess.run(
@@ -199,15 +196,18 @@ def _capture_live_kernel_etw(
             text=True,
             encoding="utf-8",
             errors="replace",
-            timeout=20,
+            timeout=decode_timeout,
             check=False,
         )
         if tr_proc.returncode == 0 and xml_path.exists():
-            xml_text = xml_path.read_text(encoding="utf-8", errors="replace")
+            xml_text = xml_path.read_bytes()
+            encoding = "utf-16" if xml_text.startswith((b"\xff\xfe", b"\xfe\xff")) else "utf-8-sig"
+            xml_text = xml_text.decode(encoding, errors="replace")
             events = parse_events_xml_blob(xml_text, source="etw")
-            return events[:max_events], None
+            if events:
+                return events[:max_events], None
 
-        err = (ps_proc.stderr or tr_proc.stderr or "Unable to parse .etl trace").strip()
+        err = (tr_proc.stderr or ps_error or "Unable to parse .etl trace").strip()
         return [], f"ETW .etl decode failed: {err}"
     except Exception as exc:
         return [], f"Live ETW capture error: {exc}"
@@ -222,7 +222,7 @@ def _capture_live_kernel_etw(
             )
         except Exception:
             pass
-        for tmp_file in (etl_path, xml_path):
+        for tmp_file in (etl_path, xml_path, providers_path):
             try:
                 if tmp_file.exists():
                     os.remove(tmp_file)
@@ -251,6 +251,7 @@ def _extract_etw_event_channels(
             "status": "ok" if method is not None else "unavailable",
             "method": method,
             "events_extracted": len(events),
+            "at_limit": len(events) >= per_channel_limit,
             "errors": errors if method is None else [],
         })
 
@@ -433,6 +434,9 @@ def extract_etw_events(
     max_events: int = 1000,
     capture_seconds: float = 2.0,
     output_path: Path = RAW_OUTPUT,
+    on_capture_start: Callable[[], None] | None = None,
+    *,
+    include_file_registry: bool = False,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Extract ETW logs from the local Windows machine, persist to JSONL, and read back."""
     if sys.platform != "win32":
@@ -448,9 +452,12 @@ def extract_etw_events(
     all_events: list[dict[str, Any]] = []
 
     # 1. Short live kernel ETW trace (succeeds when running as Administrator)
+    kernel_limit = max_events if include_file_registry else max_events // 2
     kernel_events, kernel_error = _capture_live_kernel_etw(
-        max_events=max_events // 2,
+        max_events=kernel_limit,
         capture_seconds=capture_seconds,
+        on_capture_start=on_capture_start,
+        include_file_registry=include_file_registry,
     )
     all_events.extend(kernel_events)
 
@@ -475,6 +482,7 @@ def extract_etw_events(
         "events_extracted": len(read_back),
         "kernel_etw_events": len(kernel_events),
         "kernel_etw_error": kernel_error,
+        "kernel_etw_at_limit": len(kernel_events) >= kernel_limit,
         "channels": channel_reports,
         "output_file": str(output_path),
     }

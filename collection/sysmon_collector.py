@@ -127,7 +127,7 @@ def parse_events_xml_blob(xml_blob: str, source: str = "sysmon") -> list[dict[st
     try:
         root = ET.fromstring(wrapped)
         events: list[dict[str, Any]] = []
-        for child in root:
+        for child in root.iter():
             if _local_name(child.tag) == "Event":
                 _, parsed = parse_event_element(child, source=source)
                 events.append(parsed)

@@ -1,3 +1,4 @@
+import json
 from collections import defaultdict
 from dataclasses import dataclass, field
 from typing import Any
@@ -18,6 +19,7 @@ class ProcessInstance:
     label: str = "benign"
     family: str = "Benign"
     events: list[dict[str, Any]] = field(default_factory=list)
+    parent_process_start_time: str | None = None
 
     @property
     def instance_key(self) -> tuple[str, int, str]:
@@ -27,25 +29,38 @@ class ProcessInstance:
 def group_events_by_process(
     events: list[dict[str, Any]],
     min_events: int = 3,
-    max_events: int = 2000,
+    max_events: int | None = 2000,
 ) -> list[ProcessInstance]:
-    """Group normalized events by (session_id, source_pid, process_start_time) and sort by timestamp."""
+    """Drop malformed events and duplicates, then group and bound process traces."""
     grouped: dict[tuple[str, int, str], list[dict[str, Any]]] = defaultdict(list)
 
     for evt in events:
-        if not evt.get("event_type"):
+        if not evt.get("event_type") or not evt.get("timestamp"):
             continue
         session_id = str(evt.get("session_id") or "default")
-        pid = int(evt.get("source_pid") or 0)
+        try:
+            pid = int(evt.get("source_pid") or 0)
+        except (TypeError, ValueError, OverflowError):
+            continue
+        if pid <= 0:
+            continue
         start_time = str(evt.get("process_start_time") or "0")
         grouped[(session_id, pid, start_time)].append(evt)
 
     instances: list[ProcessInstance] = []
     for (session_id, pid, start_time), evts in grouped.items():
         evts.sort(key=lambda e: str(e.get("timestamp") or ""))
-        if len(evts) < min_events:
+        clipped = []
+        seen = set()
+        for event in evts:
+            identity = json.dumps(event, sort_keys=True, default=str)
+            if identity not in seen:
+                seen.add(identity)
+                clipped.append(event)
+                if len(clipped) == max_events:
+                    break
+        if len(clipped) < min_events:
             continue
-        clipped = evts[:max_events]
         first = clipped[0]
         instances.append(
             ProcessInstance(
@@ -60,6 +75,7 @@ def group_events_by_process(
                 label=str(first.get("label") or "benign"),
                 family=str(first.get("family") or "Benign"),
                 events=clipped,
+                parent_process_start_time=first.get("parent_process_start_time"),
             )
         )
 
