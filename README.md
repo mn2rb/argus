@@ -12,7 +12,8 @@
   <a href="docs/architecture.md">System Architecture</a> •
   <a href="docs/HMM.md">Semi-Supervised HMM</a> •
   <a href="docs/DBSCAN.md">Unsupervised DBSCAN</a> •
-  <a href="docs/design.md">Pipeline Design</a>
+  <a href="docs/design.md">Pipeline Design</a> •
+  <a href="https://www.mn2rb.me/research/argus-ieee-paper">Research Paper</a>
 </p>
 
 ---

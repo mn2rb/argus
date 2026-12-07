@@ -1,0 +1,771 @@
+% Build with latexmk -pdf argus-ieee-paper.tex, or run pdflatex twice.
+\documentclass[conference]{IEEEtran}
+\usepackage[T1]{fontenc}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,fit,calc}
+\usepackage{cite}
+\usepackage[hidelinks]{hyperref}
+\urlstyle{same}
+\hypersetup{pdftitle={Process-Level Behavioral Anomaly Detection in Windows Environments Using Event Telemetry},pdfauthor={Argus Project}}
+
+\title{Process-Level Behavioral Anomaly Detection in Windows Environments Using Event Telemetry}
+\author{\IEEEauthorblockN{Argus Project}}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Windows event telemetry interleaves observations from concurrently executing processes and varies with workload, configuration, and instrumentation. Argus resolves observations to process lifetimes and constructs ordered behavioral traces for scoring. We describe its acquisition, normalization, identity resolution, and feature construction, with particular attention to PID reuse and the separation of process metadata from detector inputs. Two detectors use the same lifetime representation: a categorical hidden Markov model scores ordered observations, and a density-based detector scores scaled event rates and adjacent-pair features. In an offline evaluation on 91,736 process traces from 2,716 held-out CAPEv2 malware reports and 86 benign traces from two Windows sessions, the detectors achieved malware-label recall of 97.31\% and 99.92\%, respectively, with 8 and 19 benign false alarms. The test uses report-derived labels and different collection sources for the two classes. It establishes an offline operating-point comparison and motivates evaluation with matched instrumentation, held-out hosts, and a separately locked test set.
+\end{abstract}
+
+\begin{IEEEkeywords}
+behavioral anomaly detection, Windows telemetry, process lifetime, Sysmon, Event Tracing for Windows, hidden Markov model, DBSCAN
+\end{IEEEkeywords}
+
+
+\section{Introduction}
+Windows telemetry records parts of a machine's activity while many
+executions are in progress. An analyst usually needs a narrower answer:
+which execution generated the observations that made an alert unusual?
+A systemwide stream retains context across executions, but adjacent
+records can be attributable to unrelated processes. Modeling that stream
+directly makes sequence statistics sensitive to incidental interleaving.
+Grouping by process lifetime gives each behavioral score a corresponding
+execution and suppresses unrelated adjacency. It leaves open the
+problem of attacks whose evidence is distributed across processes.
+
+This paper studies Argus, an implementation that reads known-clean
+Windows telemetry and uses WinMET sandbox reports for offline evaluation
+\cite{winmet}. It presents the attribution procedure, the feature boundary
+between identity and behavior, and the offline and on-demand inference
+paths. We use a categorical sequence detector and a density detector
+to examine two ways of scoring the same lifetime representation.
+The offline study evaluates the recorded operating points and the
+practical difficulties of learning from different collection sources.
+It does not compare grouping directly with a host-stream baseline.
+
+The key design decision is to resolve \emph{which execution} generated
+an observation before asking \emph{whether the execution's observed
+behavior is unusual}. An executable name can assist attribution and
+make a result recognizable, while the statistical model operates on
+canonical event types and their patterns. This separation is essential
+when PIDs are reused, when two executions share a name, and when the
+same program changes its workload between scans.
+
+\section{Problem Formulation}
+\label{sec:arch-problem}
+A host-level event chronology and a process-level trace answer different
+questions. The first describes which observations appeared on a machine
+and in what order. The second describes which observations can be
+attributed to an execution. Let \(G_s=(r_1,\ldots,r_n)\) denote an
+observed chronology in recording \(s\). After source-specific
+normalization, a record contributes a canonical observation \(o_i\) and
+metadata \(m_i\). The attribution rule maps supported observations to
+keys \(\kappa_i=(s,p,\ell)\), where \(p\) is a process identifier (PID)
+and \(\ell\) identifies the observed lifetime of that PID in \(s\).
+For a given key \(\kappa\), Argus constructs
+\(X_\kappa=(o_{i_1},\ldots,o_{i_T})\) in its resolved order. Each
+process-level score applies to the observed trace \(X_\kappa\).
+The same fitted detector is reused across these traces.
+
+\subsection{Why Group Before Modeling?}
+A single Windows chronology interleaves foreground applications,
+services, scheduled tasks, and operating-system activity. Suppose an
+application loads an image and reads a file. If a background service
+issues a registry query between those observations, the global
+chronology introduces an image-to-registry transition and a
+registry-to-file transition across distinct executions. A different
+scheduler interleaving or a quiet background service can remove both
+transitions from the next recording even when the application performs
+the same actions. Sequence likelihoods and adjacent event-pair features
+can therefore reflect which other programs were active on the machine.
+Figure~\ref{fig:arch-interleave} illustrates this distinction.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+  x=1cm,y=1cm,font=\scriptsize,
+  ev/.style={draw,rounded corners=2pt,minimum width=1.42cm,minimum height=0.48cm,align=center},
+  flow/.style={-{Stealth[length=2mm]},thin}
+]
+\node[anchor=west,font=\scriptsize\bfseries] at (0,1.24) {Host chronology};
+\node[ev,fill=blue!8] (a) at (0.90,0.70) {$A$: image load};
+\node[ev,fill=orange!12] (b) at (3.02,0.70) {$B$: registry read};
+\node[ev,fill=blue!8] (c) at (5.18,0.70) {$A$: file read};
+\draw[flow] (a)--(b);
+\draw[flow] (b)--(c);
+\node[anchor=west,font=\scriptsize\bfseries] at (0,0.08) {Grouped lifetimes};
+\node[ev,fill=blue!8] (p) at (0.90,-0.45) {$A$: image load};
+\node[ev,fill=blue!8] (q) at (3.02,-0.45) {$A$: file read};
+\node[ev,fill=orange!12] at (5.18,-0.45) {$B$: registry read};
+\draw[flow] (p)--(q);
+\end{tikzpicture}
+\caption{Illustrative interleaving. Organizing observations by lifetime
+recovers a within-execution adjacency for \(A\). The observation from
+\(B\) remains in its own trace.}
+\label{fig:arch-interleave}
+\end{figure}
+
+Grouping also determines the unit of interpretation. An alert can
+reference the execution whose events generated the score, even if a
+different execution has the same executable name. The choice favors
+local behavioral evidence at the cost of cross-process context.
+Interleaving between threads and asynchronous I/O can still vary
+inside a single lifetime. The grouping also removes relative ordering
+between different lifetimes from the model inputs. An operation
+distributed across several individually ordinary traces may be harder
+to detect. A process tree or host stream would represent different
+information. The Argus benchmark evaluates detectors on the chosen
+lifetime representation. It provides no measured comparison with a
+global-log baseline.
+
+\section{System Architecture and Telemetry}
+\label{sec:arch-system}
+Figure~\ref{fig:arch-system} shows the end-to-end architecture. Argus
+acquires source-specific records, maps supported observations to a
+common vocabulary, and constructs one trace for each resolved
+execution. The offline trainer derives a normal reference from benign
+traces and uses separate data where needed for calibration. The server
+loads the exported artifact at startup and processes the local
+Windows telemetry on request. The metadata used to assemble a trace
+also links its score to the execution in the response.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+  x=1cm,y=1cm,font=\scriptsize,
+  block/.style={draw,rounded corners=2pt,align=center,minimum height=.56cm,text width=3.33cm,inner sep=2pt},
+  flow/.style={-{Stealth[length=2mm]},thin}
+]
+\node[block,fill=blue!8] (win) at (0,0) {Windows host\\Sysmon and ETW records};
+\node[block,fill=orange!12] (cape) at (3.93,0) {WinMET sandbox reports\\CAPEv2 process and API records};
+\node[block] (winmap) at (0,-.98) {Normalize and resolve\\Windows process lifetimes};
+\node[block] (capemap) at (3.93,-.98) {Map reported calls and\\retain process boundaries};
+\node[block,text width=4.34cm,fill=blue!8] (traces) at (1.965,-1.99)
+  {Ordered canonical traces and metadata\\compact storage on the offline path};
+\node[block] (fit) at (0,-3.02) {Offline partition, fit, calibrate\\and export selected detector};
+\node[block] (infer) at (3.93,-3.02) {On-demand host scoring\\ranked process-level results};
+\draw[flow] (win)--(winmap);
+\draw[flow] (cape)--(capemap);
+\draw[flow] (winmap.south)--(traces.north west);
+\draw[flow] (capemap.south)--(traces.north east);
+\draw[flow] (traces.south west)--(fit.north);
+\draw[flow] (traces.south east)--node[right,inner sep=1pt] {Windows only} (infer.north);
+\draw[flow] (fit.south) -- ++(0,-.39) -| node[pos=.25,below] {exported artifact} (infer.south);
+\end{tikzpicture}
+\caption{Argus architecture. Both sources contribute offline traces.
+Online scoring uses local Windows traces and the selected fitted
+detector.}
+\label{fig:arch-system}
+\end{figure}
+
+\subsection{Windows Acquisition}
+Sysmon records configured security-relevant observations in the
+Windows Event Log. Its operational channel can expose process
+creation and termination, image loads, network activity, and selected
+file and registry changes~\cite{sysmon}. Event Tracing for Windows
+(ETW) records events emitted by Windows providers. Argus can open a
+kernel trace session and decode the resulting event trace log.
+The benign capture enables the kernel process, network, file, and
+registry providers. Provider selection and Sysmon filtering determine
+which process, image, network, file, and registry records are available. The collection path can also
+read relevant Windows event channels such as Security, PowerShell,
+and the DNS client~\cite{etw}. Access, provider configuration, and
+collection limits affect the observed trace.
+
+The current benign capture utility uses a 900-s default recording
+window and a configurable event budget, with a default of
+100,000 events supplied to the collectors. The console reports
+time remaining and, when the native Event Log reader is available,
+Sysmon event and process-start counts every 10~s. These progress
+counts describe records observed by the polling reader. They can be
+lower bounds when polling reaches its cap. After decoding, the tool
+reports read, filtered, and saved counts separately. The utility filters to the
+capture window and may restrict the saved output to a launched
+process tree. A capture window can intersect an execution in progress
+and end before the execution terminates. Consequently, a saved
+process trace can describe only a segment of an operating-system
+lifetime. The on-demand scanner has separate collection parameters
+and a much shorter default ETW window.
+
+\subsection{CAPEv2 Report Input}
+The malware corpus comes from WinMET Volume~2 and contains
+CAPEv2 process and API observation reports~\cite{winmet,cape}.
+The raw report parser traverses the report's process entries and the
+call lists within each entry. It assigns the report identifier,
+reported PID, and a first-seen identity to construct the process
+boundary. When first-seen is missing or a PID and first-seen pair
+collides, the parser uses a process-entry index to disambiguate the
+identity. The parser inserts an initial \texttt{ProcessCreate}
+observation for the report entry and maps supported API calls in
+their reported order. A mapped process-creation API call belongs to
+its caller's trace. The initial observation on a separate child
+entry describes the child. This interpretation differs from a
+Windows process-start event whose normalized source PID identifies
+the new process. The shared symbol vocabulary aligns these records
+computationally while preserving the distinction in provenance.
+
+\section{Lifetime Resolution and Trace Construction}
+\label{sec:arch-lifetime}
+\subsection{Source Identity and Chronological Association}
+Telemetry records may contain several PIDs. A source or actor PID
+identifies the process associated with the observation. A parent PID
+records ancestry and a target PID can identify a separate process
+acted upon by the source. Argus uses provider-specific fields in
+that attribution. For example, a Sysmon process-access record can
+carry separate source and target PIDs. A Windows Security 4688
+record uses its new-process ID for the new process and a separate
+process ID for the creator. The caller and its target can therefore
+be different executions even when they appear in one record.
+
+The host tracker normalizes input records and rejects unsupported
+event types, invalid source PIDs, malformed timestamps, and
+observations outside the requested window. It converts valid
+timestamps to UTC and walks the observations in chronological order.
+At the same timestamp it prioritizes process creation, then other
+activity, then termination. A mapped PowerShell event with a
+\texttt{ProcessCreate} token can enter the trace without opening a
+lifetime. The tracker distinguishes a token's feature representation
+from its use as process-start evidence.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+  x=1cm,y=1cm,font=\scriptsize,
+  flow/.style={-{Stealth[length=2mm]},thin}
+]
+\draw[flow,gray] (0.12,0.19)--(7.48,0.19) node[right] {time};
+\draw[very thick,blue!65!black] (0.84,-.27)--(3.20,-.27);
+\draw[very thick,orange!70!black] (4.36,-.27)--(6.98,-.27);
+\foreach \x/\col in {0.84/blue,3.20/blue,4.36/orange,6.98/orange}
+  {\draw[fill=\col!70!black,draw=none] (\x,-.27) circle (1.55pt);}
+\node[align=center] at (2.03,-.66) {PID 420, lifetime \(L_1\)\\\(\kappa_1=(s,420,\ell_1)\)};
+\node[align=center] at (5.67,-.66) {PID 420, lifetime \(L_2\)\\\(\kappa_2=(s,420,\ell_2)\)};
+\node[above] at (0.84,0.32) {start};
+\node[above] at (3.20,0.32) {exit};
+\node[above] at (4.36,0.32) {new start};
+\node[above] at (6.98,0.32) {exit};
+\foreach \x in {0.84,3.20,4.36,6.98}
+  {\draw[gray,densely dotted] (\x,-.23)--(\x,0.31);}
+\node[draw,rounded corners=2pt,fill=blue!8,align=center] (child)
+  at (2.12,-1.56) {Child PID 468\\\(\kappa_3=(s,468,\ell_3)\)};
+\draw[flow] (2.76,-.88) -- (child.north east);
+\end{tikzpicture}
+\caption{Illustrative lifetime resolution. A reused PID receives a
+different start identity. A resolved parent link can support
+process-tree selection while the child keeps its own trace key.}
+\label{fig:arch-identity}
+\end{figure}
+
+The tracker maintains an active lifetime per PID and a second index
+from a PID and a usable start identity to a known lifetime. A
+Sysmon process GUID, an ETW creation-time field, or other supplied
+start evidence can support this lookup. A PID-derived placeholder
+is weaker evidence and is excluded from that identity index.
+When observations arrive before any captured start, the
+tracker can provision a lifetime from the first known observation.
+Its key uses the recorded start if resolved and otherwise uses the
+first-seen time. The same key is assigned to relevant events before
+grouping. This keeps observations of one execution together even
+when a later record supplies stronger start evidence.
+
+When an identity lookup has not resolved a creation observation,
+Argus considers whether it belongs to the active lifetime. Two
+creation observations from different sources can be reconciled
+within a 250-ms window if their available name, parent, and GUID
+evidence is compatible and there is either name or parent evidence
+for the match. A separate case can attach an observed creation to
+a provisional lifetime. When the new creation cannot be associated
+with the existing execution, the tracker starts a new lifetime and
+closes the previous active one. A conflicting process GUID can also
+separate lifetimes. A termination record closes its corresponding
+active lifetime. For an already observed PID with no active
+lifetime, a subsequent weakly identified record may be skipped.
+Figure~\ref{fig:arch-identity} illustrates PID reuse. These rules
+are conditional on observed identity evidence. Missing starts and
+stops, timestamp ties, and absent GUIDs can leave genuine ambiguity.
+
+A creation observation may include parent PID and a parent GUID.
+The tracker uses those signals and the resolved parent lifetime
+to maintain ancestry when available. For a requested launch,
+selection begins at the launched root PID and can propagate to
+resolved descendants. The selection determines which executions
+are retained. Each child has its own key and trace, and is scored
+separately using the same fitted detector.
+
+\subsection{Ordering, Cleaning, and Compact Storage}
+Figure~\ref{fig:arch-associate} summarizes record-to-trace processing.
+The grouper buckets observations by the lifetime key \(\kappa\)
+and orders each bucket using parsed timestamps for Windows and
+call indices for raw CAPEv2. It drops exact duplicates of normalized
+records. Distinct calls with the same canonical type survive when
+they differ in their call indices. Repeated actions can also
+survive on Windows when the normalized records differ. Exact
+deduplication may leave semantically related records that differ
+across providers. Repetition remains observable where the
+normalizers and collectors distinguish it.
+
+The current capture utility can save groups of one event and
+does not impose a per-process upper bound at capture time,
+subject to collection limits. By default the training loader
+accepts traces with at least three events and keeps the first
+2,000 per trace. The compact reader removes malformed rows and
+unsupported symbols before clipping. Older compact artifacts can
+already have lost observations during earlier compaction. The
+gzip-compressed compact report stores the ordered canonical types
+with a subset of execution metadata. It omits raw event
+timestamps, call arguments, and per-event targets. The
+compact load path uses the stored order.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+  x=1cm,y=1cm,font=\scriptsize,
+  archstep/.style={draw,rounded corners=2pt,align=center,text width=2.12cm,minimum height=.67cm,inner sep=2pt},
+  flow/.style={-{Stealth[length=2mm]},thin}
+]
+\node[archstep] (raw) at (0,0) {Read records\\source fields};
+\node[archstep] (map) at (2.65,0) {Normalize\\event type and metadata};
+\node[archstep] (assoc) at (5.30,0) {Resolve lifetime\\assign its key};
+\node[archstep] (group) at (5.30,-1.02) {Group by key\\order observations};
+\node[archstep] (clean) at (2.65,-1.02) {Clean and bound\\according to stage};
+\node[archstep,fill=blue!8] (trace) at (0,-1.02) {Emit separate\\process traces};
+\draw[flow] (raw)--(map);
+\draw[flow] (map)--(assoc);
+\draw[flow] (assoc)--(group);
+\draw[flow] (group)--(clean);
+\draw[flow] (clean)--(trace);
+\end{tikzpicture}
+\caption{From records to process traces. Grouping keys and rich
+metadata support attribution, while canonical observations supply
+the subsequent feature encoders.}
+\label{fig:arch-associate}
+\end{figure}
+
+\subsection{Observation Vocabulary and Metadata}
+Table~\ref{tab:arch-events} lists the thirteen canonical types used
+by the reported implementation. These categories summarize
+source-specific observations. For example, a CAPEv2 network-related
+call can map to \texttt{NetworkConnect} without independently
+establishing that a connection succeeded. The compact representation
+describes the recorded event types and their order, rather than
+the success, parameters, or intent of the recorded calls.
+
+\begin{table}[t]
+\caption{Canonical Process-Trace Observation Types}
+\label{tab:arch-events}
+\centering\footnotesize
+\begin{tabular}{@{}p{.24\columnwidth}@{\hspace{5pt}}p{.72\columnwidth}@{}}
+\hline
+Category & Canonical observations \\
+\hline
+Execution & \texttt{ProcessCreate}, \texttt{ProcessTerminate} \\
+Images & \texttt{ImageLoad} \\
+Files & \texttt{FileCreate}, \texttt{FileRead}, \texttt{FileWrite},
+\texttt{FileDelete} \\
+Registry & \texttt{RegistryRead}, \texttt{RegistryWrite} \\
+Network & \texttt{NetworkConnect}, \texttt{DnsQuery} \\
+Process interaction & \texttt{ProcessAccess}, \texttt{RemoteThread} \\
+\hline
+\end{tabular}
+\end{table}
+
+Process metadata and behavioral input serve separate purposes.
+The session, PID, and start identity keep trace members together.
+Process names can help reconcile compatible start observations
+and make the result understandable to an analyst. Parent metadata
+can constrain process-tree capture. Executable paths, where
+available, provide context in live results. PIDs are ephemeral,
+and a familiar executable name can be shared by unrelated binaries.
+The same program can exhibit different behavior under a new
+workload, and different names can execute similar actions. Argus
+uses neither name nor PID as a model coordinate. The HMM consumes
+ordered event symbols. DBSCAN consumes event percentages and
+weighted adjacent symbol pairs. Two different lifetimes therefore
+receive the same score under a fixed detector whenever the
+respective feature encoding is identical.
+
+\begin{table}[t]
+\caption{Separation of Trace Metadata and Behavioral Inputs}
+\label{tab:arch-metadata}
+\centering\footnotesize
+\begin{tabular}{@{}p{.32\columnwidth}@{\hspace{5pt}}p{.64\columnwidth}@{}}
+\hline
+Record information & Role in the reported system \\
+\hline
+Session, source PID, start identity
+& Grouping. Compact session comes from the report filename.
+The compact row stores source PID and start identity. \\
+Process name, executable path
+& Attribution or analyst context as available. Compact rows keep
+the name. Neither field enters the score. \\
+Parent PID and start identity
+& Ancestry and capture selection where resolved. Stored with
+the trace when available. \\
+Event time, target PID, command line, file, registry, and network details
+& Source normalization, ordering, or contextual detail where
+available. Compact traces omit these raw event fields. \\
+Canonical observation type
+& Ordered symbols for the HMM. Event rates and adjacent pairs
+for DBSCAN. \\
+\hline
+\end{tabular}
+\end{table}
+
+\section{Process Features and Learned Normality}
+\label{sec:meth:features}
+
+Let \(T_g=(e_1,\ldots,e_n)\) denote the retained canonical event types for lifetime key \(g\). The grouping stage determines \(g\) before either encoder receives its input. The following two encoders preserve different aspects of the same canonical trace.
+
+\subsection{Categorical Hidden Markov Model}
+\label{sec:meth:hmm}
+
+The HMM encodes the 13 canonical event types as distinct categorical symbols. The integer encodings serve as category indices. After trace filtering, a run of consecutive occurrences of the same symbol is shortened to at most 16 occurrences in the reported configuration. This controls the weight of long repetitive bursts while retaining some repetition and the transitions on either side of a burst. The same encoding is applied at fitting, calibration, and scoring. Concatenated training arrays retain explicit sequence lengths so that the estimator can restart the hidden chain at each lifetime boundary.
+
+Let \(\boldsymbol{\pi}\) denote the initial distribution over \(K\) latent states, \(A_{ij}\) the probability of a transition from state \(i\) to \(j\), and \(B_{jv}\) the probability of symbol \(v\) given state \(j\). The likelihood of an encoded trace \(x=(x_1,\ldots,x_L)\) is
+\begin{equation}
+ P(x\mid\theta)
+ = \sum_{z_{1:L}} \pi_{z_1} B_{z_1x_1}
+   \prod_{t=2}^{L} A_{z_{t-1}z_t}B_{z_tx_t},
+ \label{eq:meth:likelihood}
+\end{equation}
+where \(\theta=(\boldsymbol{\pi},A,B)\) and the sum ranges over all latent paths. Fig.~\ref{fig:meth:hmm} illustrates the state and observation dependencies. Each latent state represents a fitted distribution of symbols and transitions. Assigning a state a semantic name such as startup would require additional evidence.
+
+\begin{figure}[!t]
+\centering
+\begin{tikzpicture}[
+  every node/.style={font=\footnotesize},
+  state/.style={draw=blue!65!black, fill=blue!6, circle, minimum size=8mm, inner sep=0pt},
+  obs/.style={draw=black!60, fill=black!4, rounded corners=1pt, minimum size=7mm, inner sep=2pt},
+  trans/.style={-{Latex[length=1.6mm]}, semithick, blue!65!black},
+  emit/.style={-{Latex[length=1.5mm]}, semithick, black!70}
+]
+  \node[state] (s1) at (0,0) {\(z_1\)};
+  \node[state] (s2) at (1.6,0) {\(z_2\)};
+  \node[state] (s3) at (3.2,0) {\(z_3\)};
+  \node (more) at (4.55,0) {\(\cdots\)};
+  \node[state] (sL) at (5.85,0) {\(z_L\)};
+  \node[obs] (x1) at (0,-1.05) {\(x_1\)};
+  \node[obs] (x2) at (1.6,-1.05) {\(x_2\)};
+  \node[obs] (x3) at (3.2,-1.05) {\(x_3\)};
+  \node[obs] (xL) at (5.85,-1.05) {\(x_L\)};
+  \node (prior) at (-.8,0) {\(\pi\)};
+  \draw[trans] (prior) -- (s1);
+  \draw[trans] (s1) -- node[above] {\(A\)} (s2);
+  \draw[trans] (s2) -- (s3);
+  \draw[trans] (s3) -- (more);
+  \draw[trans] (more) -- (sL);
+  \draw[emit] (s1) -- node[right] {\(B\)} (x1);
+  \draw[emit] (s2) -- (x2);
+  \draw[emit] (s3) -- (x3);
+  \draw[emit] (sL) -- (xL);
+  \node at (2.925,-1.72) {One lifetime's observed categorical sequence};
+\end{tikzpicture}
+\caption{Dependencies in the categorical HMM. A chain of latent states generates the observed sequence for each process lifetime.}
+\label{fig:meth:hmm}
+\end{figure}
+
+Baum--Welch fitting uses scaled forward--backward recursions to compute posterior expected initial, transition, and emission counts on benign traces~\cite{rabiner}. For example, the unnormalized forward update is \(u_t(j)=B_{jx_t}\sum_i\alpha_{t-1}(i)A_{ij}\), initialized with \(u_1(j)=\pi_jB_{jx_1}\). The update is divided by \(c_t=\sum_j u_t(j)\) to obtain \(\alpha_t(j)\). The sum \(\sum_{t=1}^L\log c_t\) yields the sequence log likelihood. The backward pass incorporates the suffix of each trace into the posterior counts. At each epoch the implementation normalizes the smoothed counts into distributions. The candidates use 2, 4, and 6 states, with 50 epochs per candidate, initialization seed 42, and a smoothing pseudocount of 0.001. The reported run selects four states by the lowest mean anomaly score on the benign calibration partition.
+
+The detector scores a trace with its length-normalized negative log likelihood,
+\begin{equation}
+ s_{\mathrm{HMM}}(x)=-\frac{\log P(x\mid\hat\theta)}{L}.
+ \label{eq:meth:hmmscore}
+\end{equation}
+The denominator is the length after categorical encoding and repeat limiting. Larger values indicate lower average likelihood under the learned benign model. An unusual local subsequence can contribute little to the average when surrounded by many familiar events. The earlier threshold rule used the 95th percentile of benign calibration scores. The current default scores labeled benign and malware-derived calibration traces with \(\hat\theta\) already fitted. It chooses a threshold \(\tau\) that maximizes \(\tfrac12(\mathrm{TPR}(\tau)+\mathrm{TNR}(\tau))\), where TPR is recall and TNR is the fraction of benign traces unflagged. Both use calibration data, and a trace is flagged when \(s_{\mathrm{HMM}}>\tau\). A tie favors the higher cutoff. Malware calibration labels affect this decision rule. The estimator's initial, transition, and emission probabilities are fitted exclusively to the benign fit partition.
+
+\subsection{DBSCAN with Fixed Benign Core Neighborhoods}
+\label{sec:meth:dbscan}
+
+DBSCAN receives a real-valued vector per lifetime. For each event \(v\) in the 11 rate coordinates, the proportion in percent is
+\begin{equation}
+ r_v(T_g)=100\frac{\sum_{t=1}^{n}\mathbf{1}[e_t=v]}{n}.
+ \label{eq:meth:rate}
+\end{equation}
+The coordinates are \texttt{ProcessCreate}, \texttt{ImageLoad}, \texttt{FileCreate}, \texttt{FileRead}, \texttt{FileWrite}, \texttt{FileDelete}, \texttt{RegistryRead}, \texttt{RegistryWrite}, \texttt{NetworkConnect}, \texttt{ProcessAccess}, and \texttt{RemoteThread}. DNS and termination symbols do not have their own rate coordinates. They still contribute to the denominator and can appear in adjacent-event bigrams. The coordinates express composition rather than events per second. Their sum may be below 100\% because two symbol types contribute only to the denominator.
+
+The vectorizer treats the ordered sequence as a document and counts adjacent pairs \((e_t,e_{t+1})\). Term frequency--inverse document frequency (TF--IDF) weights the counts by the rarity of the corresponding pair across benign reference traces, then normalizes the bigram vector. For pair \(q\), let \(f_q(T_g)\) be its trace count, \(M\) the number of benign reference traces, and \(m_q\) the number containing the pair. With the vectorizer's default smoothing, the unnormalized coordinate is
+\begin{equation}
+ w_q(T_g)=f_q(T_g)\left[1+\log\frac{1+M}{1+m_q}\right].
+ \label{eq:meth:tfidf}
+\end{equation}
+The bigram block uses \(\ell_2\) normalization. The fitted vocabulary retains up to 35 bigrams. New pairs outside the vocabulary do not contribute a coordinate at inference. The implementation concatenates the rate and TF--IDF vectors into at most 46 dimensions and standardizes each coordinate with statistics estimated on the benign reference pool. Rate coordinates summarize the whole trace and bigrams capture local order. Two traces can have equal rates but different bigram patterns. Conversely, DBSCAN loses ordering information beyond the retained pair counts.
+
+The reference pool uses the benign fit and calibration partitions together, totaling 210 traces in the reported run. The clustering step receives their standardized vectors without class labels. Using the density rule of Ester \emph{et al.}~\cite{ester}, a reference vector is a core point if at least \texttt{min\_samples} reference vectors, including the point itself, lie within radius \(\epsilon\). The reported settings are \(\epsilon=3.5\) and \texttt{min\_samples}$=3$. The deployed detector holds the resulting set of core vectors \(\mathcal C\) fixed. Given standardized test features \(\phi(T_g)\), it uses
+\begin{equation}
+ s_{\mathrm{DB}}(T_g)=\min_{c\in\mathcal C}\|\phi(T_g)-c\|_2.
+ \label{eq:meth:dbscore}
+\end{equation}
+It flags scores greater than \(\epsilon\). When the fitted reference has no core points, the implementation returns \(\epsilon+1\) and therefore flags every queried trace. The detector evaluates the query's distance from a fitted core rather than recomputing density neighborhoods over the scan. An uncommon benign workload can also lie far from the fitted cores.
+
+\begin{figure}[!t]
+\centering
+\begin{tikzpicture}[
+  every node/.style={font=\footnotesize},
+  axis/.style={-{Latex[length=1.55mm]},gray!75},
+  radi/.style={blue!65!black, dashed, semithick}
+]
+  \draw[axis] (0,0) -- (7.5,0) node[below left] {scaled coordinate};
+  \draw[axis] (0,0) -- (0,3.03) node[above right] {scaled coordinate};
+  \fill[blue!7] (2.18,1.47) circle (.79);
+  \draw[radi] (2.18,1.47) circle (.79);
+  \foreach \p in {(1.71,1.20),(1.83,1.73),(2.18,1.47),(2.45,1.22),
+     (2.25,1.81),(2.66,1.52),(2.70,1.84)}
+     \fill[blue!70!black] \p circle (1.55pt);
+  \fill[blue!70!black] (2.18,1.47) circle (2.3pt);
+  \draw[gray!75] (2.18,1.47) -- (2.18,2.26) node[above] {\(\epsilon\)};
+  \draw[fill=white,draw=blue!70!black,semithick] (3.21,1.60) circle (2.2pt);
+  \node[below right] at (3.21,1.60) {near-core query};
+  \fill[red!60!black] (6.20,2.14) circle (2.2pt);
+  \node[above] at (6.20,2.14) {distant query};
+  \draw[-{Latex[length=1.6mm]},red!60!black] (6.06,2.12) -- node[midway,above] {\(d_{\min}>\epsilon\)} (2.77,1.85);
+  \node[below] at (2.1,.61) {benign core region};
+\end{tikzpicture}
+\caption{Illustrative two-dimensional projection of the DBSCAN rule. A new feature vector is scored against the nearest fitted benign core. Coordinates and distances are schematic.}
+\label{fig:meth:dbscan}
+\end{figure}
+
+\section{Offline Training and On-Demand Inference}
+\label{sec:meth:inference}
+
+Fig.~\ref{fig:meth:lifecycle} distinguishes the two lifecycles. Offline training starts from known-clean Windows sessions. Repeated sessions provide examples of normal variation across applications and workloads. A single recording can leave relevant normal activity unrepresented. The trainer forms disjoint fit, calibration, and evaluation partitions at the session level for benign recordings and at the report level for malware-derived traces. One branch learns a categorical sequence model and calibrates its decision threshold. The other estimates a fixed feature transformation and benign density reference. These fitted quantities are retained in the serialized detector chosen by the trainer.
+
+\begin{figure}[!t]
+\centering
+\begin{tikzpicture}[
+ every node/.style={font=\scriptsize},
+ blk/.style={draw=black!65, fill=black!4, rounded corners=2pt, align=center,
+             text width=3.02cm, minimum height=7.5mm, inner sep=2pt},
+ training/.style={blk, draw=blue!60!black, fill=blue!6},
+ arrow/.style={-{Latex[length=1.5mm]},semithick}
+]
+ \node[font=\footnotesize\bfseries] at (0,.70) {Offline training};
+ \node[font=\footnotesize\bfseries] at (4.15,.70) {On-demand scan};
+ \node[training] (samples) at (0,0) {Group clean captures and\\prepare calibration reports};
+ \node[training,below=4mm of samples] (fit) {Encode process traces, fit\\and calibrate detectors};
+ \node[training,below=4mm of fit] (artifact) {Export selected detector\\and fitted representation};
+ \node[blk] (load) at (4.15,0) {Load exported detector\\at scanner startup};
+ \node[blk,below=4mm of load] (scan) {Collect and group events\\for the current request};
+ \node[blk,below=4mm of scan] (score) {Transform and score each trace,\\reattach process metadata};
+ \draw[arrow] (samples) -- (fit);
+ \draw[arrow] (fit) -- (artifact);
+ \draw[arrow] (load) -- (scan);
+ \draw[arrow] (scan) -- (score);
+ \draw[arrow,blue!65!black] (artifact.east) -- ++(.43,0) |- (load.west);
+\end{tikzpicture}
+\caption{Offline preparation produces one fixed artifact. A scan request applies it to newly grouped process traces.}
+\label{fig:meth:lifecycle}
+\end{figure}
+
+At API startup the service loads the saved artifact. A request to \texttt{GET /api/v1/scan} collects recent Sysmon records and ETW observations, resolves lifetimes, and groups their retained events. When a new process appears in the captured data, its PID and available start evidence determine the trace to which its events are attributed. One subsequent score summarizes that lifetime's observed behavior. Each trace passes through the fixed feature representation and decision rule of the selected detector, independently of how other traces in that request are scored. The response attaches the score, prediction, and verdict string to available process metadata including the PID, process name, and start identity. An alert therefore expresses deviation under a fitted model for a particular observed execution. The implementation performs bounded, request-driven scans and the artifact does not learn from scan requests.
+
+\section{Illustrative Process Executions}
+\label{sec:meth:example}
+
+Consider two fictional executions with similar startup observations. In the benign Windows example, lifetime \(g_B=(s_B,3100,t_B)\) starts, loads two images, reads two registry values, reads and writes a file, and terminates. A concurrently active updater can contribute an intervening registry observation to the host stream. Lifetime attribution keeps the updater's record in its own trace. In the fictional malware-report scenario, \(g_M=(s_M,5200,t_M)\) has an initial process observation, loads an image, reads the registry, opens or creates a file, writes a file, has a mapped network observation, makes a creation-related call, and records a registry write. The child's own process entry, \(g_C=(s_M,5240,t_C)\), contains its startup observation and subsequent calls. The parent's creation-related API observation remains in the caller's trace. The child's start token belongs to the child entry. A CAPEv2 \texttt{ProcessCreate} token can therefore have different provenance even within the same report. Fig.~\ref{fig:meth:example} shows this distinction.
+
+\begin{figure}[!t]
+\centering
+\begin{tikzpicture}[
+  every node/.style={font=\scriptsize},
+  item/.style={draw=black!55, fill=black!4, minimum height=4.6mm,
+               minimum width=5.4mm, inner sep=1pt},
+  itemBlue/.style={item,draw=blue!65!black,fill=blue!7},
+  itemRed/.style={item,draw=red!55!black,fill=red!6}
+]
+  \node[anchor=east] at (0,0) {Benign \(g_B\)};
+  \node[anchor=east] at (0,-.76) {Report \(g_M\)};
+  \node[anchor=east] at (0,-1.58) {Child \(g_C\)};
+  \foreach \j/\sym in {1/PC,2/IL,3/IL,4/RR,5/RR,6/FR,7/FW,8/PT}
+    \node[itemBlue] at (.62*\j,0) {\sym};
+  \foreach \j/\sym in {1/PC,2/IL,3/RR,4/FC,5/FW,6/NC,7/PC,8/RW}
+    \node[itemRed] (parent\j) at (.62*\j,-.76) {\sym};
+  \foreach \j/\sym in {1/PC,2/IL,3/RR}
+    \node[item] (child\j) at (.62*\j,-1.58) {\sym};
+  \draw[-{Latex[length=1.4mm]},dashed] (parent7.south) -- ++(0,-.39) -| (child1.north);
+  \node[anchor=west,fill=white,inner sep=1pt] at (1.55,-1.15) {illustrative parent relation};
+\end{tikzpicture}
+\caption{Hypothetical traces, independent of the benchmark. PC, IL, RR, FR, FW, PT, FC, NC, and RW denote process creation, image load, registry read, file read, file write, process termination, file creation, network-related activity, and registry write. Row positions indicate within-trace order.}
+\label{fig:meth:example}
+\end{figure}
+
+The HMM reads the two rows as eight ordered symbols apiece. If a pattern of observations like the file--network--creation progression has low probability under the fitted benign model, it contributes to a larger negative log likelihood. A precise comparison requires the fitted probabilities and the complete trace. DBSCAN sees a different composition and different adjacent pairs. For example, image loads account for \(2/8=25\%\) of \(g_B\) and \(1/8=12.5\%\) of \(g_M\), while network activity accounts for \(0\%\) and \(12.5\%\), respectively. The benign row has the consecutive \texttt{RegistryRead}--\texttt{RegistryRead} pair. The report-derived row includes the \texttt{FileWrite}--\texttt{NetworkConnect} pair. Such pairs affect the feature vector only if they are retained in the learned bigram vocabulary. Both examples start with a creation token and an image load, a combination compatible with many workloads. The illustration provides no model predictions. In measured CAPEv2 reports, process traces inherit the report label, so a helper or child process with the same label may have performed ordinary operations.
+
+
+\subsection{Two Observed Compact-Trace Prefixes}
+Table~\ref{tab:observed-prefix} supplements the hypothetical example
+with the first 12 stored observations from two available compact
+benchmark inputs. We selected the rows to illustrate how recorded types
+can overlap and occur in a different order. The Windows row is row~2
+of the benign compact report whose local identifier begins with
+\texttt{benign\_9278d564}. The CAPEv2 row is row~1 of the compact report
+whose report identifier begins with \texttt{31c4300f}. Row numbering is
+one-based. Only canonical symbols are shown.
+
+\begin{table}[!t]
+\caption{Observed Prefixes of Two Compact Traces}
+\label{tab:observed-prefix}
+\centering\footnotesize
+\begin{tabular}{@{}lrl@{}}
+\toprule
+Source & Full length & First 12 symbols \\
+\midrule
+Benign Windows & 435 & PC\(\times 2\), IL\(\times 2\), RR\(\times 8\) \\
+CAPEv2 report & 118 & PC, RR\(\times 3\), IL, FC, \\
+ & & RR\(\times 3\), IL\(\times 3\) \\
+\bottomrule
+\end{tabular}
+\par\smallskip
+PC: process creation, IL: image load, RR: registry read, FC: file creation.
+\end{table}
+
+Both prefixes contain process-creation, image-load, and registry-read
+tokens. Their order differs, and the CAPEv2 prefix also contains a
+file-creation token. The compact representation does not retain original
+timestamps, arguments, provider records, or the reason that two
+creation-associated tokens occur in the Windows prefix. The two tokens
+alone cannot establish two actual launches. The table gives neither a
+classification result nor evidence that these differences generalize.
+
+\section{Experimental Design}
+\label{sec:experiment}
+The experimental unit is a trace associated with a process lifetime. The split unit is the enclosing benign session or malware report. Keeping all traces of one session or report in one partition prevents direct sharing of execution context between calibration and test. It does not establish separation by physical host, workload, or malware family. Benign session assignment uses deterministic ordering by observed event diversity, trace count, and session identifier, followed by a repeating allocation to fitting, calibration, and test. The latest malware split assigns approximately every fifth ordered report identifier to calibration and the other reports to evaluation.
+
+\begin{table}[!t]
+\caption{Latest Offline Evaluation Partitions}
+\label{tab:partitions}
+\centering\small
+\begin{tabular}{@{}lrr@{}}
+\toprule
+Partition & Sessions/reports & Process traces \\
+\midrule
+Benign fit & 5 & 147 \\
+Benign calibration & 2 & 63 \\
+Benign test & 2 & 86 \\
+\textbf{Benign total} & \textbf{9} & \textbf{296} \\
+\addlinespace
+Malware calibration & 680 & 19,554 \\
+Malware test & 2,716 & 91,736 \\
+\textbf{Malware total} & \textbf{3,396} & \textbf{111,290} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{tab:partitions} counts usable inputs in the local benchmark. The malware reports come from WinMET Volume~2 \cite{winmet}, whose published archive contains a larger collection than the local report subset. The benign fit partition supplies HMM parameter estimates. The benign calibration partition supplies state-count selection and a score reference for threshold choice. The current labeled decision rule also uses the malware calibration partition. DBSCAN fits its feature machinery and normal core regions on the 210 traces in the combined benign fit and calibration partitions. Test traces are excluded from both parameter fits and threshold calibration.
+
+Let TP and FN count flagged and unflagged positive-label traces, and FP and TN count flagged and unflagged benign traces, respectively. We report positive-label recall, benign false-positive rate (FPR), and F1:
+\begin{align}
+\operatorname{Recall} &= \frac{\mathrm{TP}}{\mathrm{TP}+\mathrm{FN}},\\
+\operatorname{FPR} &= \frac{\mathrm{FP}}{\mathrm{FP}+\mathrm{TN}},\\
+\operatorname{F1} &= \frac{2\mathrm{TP}}{2\mathrm{TP}+\mathrm{FP}+\mathrm{FN}}.
+\end{align}
+These process-level measures give prolific reports more influence than sparse reports. A positive label means that the process was observed in a malware report. The measures record agreement with available labels and cannot establish which individual actions were malicious.
+
+\section{Results and Discussion}
+\label{sec:results}
+\begin{table*}[!t]
+\caption{Historical Offline Runs. Alarms Are False Positives Among Benign Test Traces.}
+\label{tab:historical}
+\centering\small
+\begin{tabular}{@{}lrrrrrrrr@{}}
+\toprule
+ & & \multicolumn{4}{c}{Categorical HMM} & \multicolumn{3}{c}{DBSCAN} \\
+\cmidrule(lr){3-6}\cmidrule(l){7-9}
+Run & Benign test & Threshold & Recall & Alarms & F1 & Recall & Alarms & F1 \\
+\midrule
+Initial five-session baseline          &  13 & ---    & 99.65\% &  0/13  & 0.9983 & 99.97\% &  0/13 & 0.9998 \\
+Expanded data, 15 epochs               & 140 & 3.8900 &  0.94\% &  1/140 & 0.0187 & 99.94\% & 58/140 & 0.9994 \\
+50 epochs and HMM repeat cap           & 140 & 3.3296 &  1.25\% &  0/140 & 0.0248 & 99.94\% & 58/140 & 0.9994 \\
+Cleaning and revised benign split     &  86 & 1.8003 & 33.05\% &  4/86  & 0.4968 & 99.91\% & 19/86 & 0.9995 \\
+Labeled threshold calibration         &  86 & 1.2236 & 97.31\% &  8/86  & 0.9863 & 99.92\% & 19/86 & 0.9995 \\
+\bottomrule
+\end{tabular}
+\par\smallskip
+\footnotesize The first four runs tested 111,290 malware-labeled traces. The final run reserved 19,554 for calibration and tested the other 91,736. The baseline summary does not list an HMM threshold.
+\end{table*}
+
+\begin{table*}[!t]
+\caption{Latest Held-Out Test Results at the Recorded Operating Points}
+\label{tab:latest}
+\centering\small
+\begin{tabular}{@{}lrrrrrrr@{}}
+\toprule
+Detector & TP & FN & FP & TN & Recall & Benign FPR & F1 \\
+\midrule
+Categorical HMM & 89,272 & 2,464 & 8 & 78 & 97.31\% & 9.30\% & 0.9863 \\
+DBSCAN & 91,661 & 75 & 19 & 67 & 99.92\% & 22.09\% & 0.9995 \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\subsection{Behavior after expanding the benign reference}
+The initial experiment used five benign sessions and only 13 benign test traces (Table~\ref{tab:historical}). Early Windows traces were dominated by image loads, whereas the malware reports exposed a broader range of file, registry, and DNS observations. High separation can reflect recording conditions alongside differences in execution. Expanded Windows telemetry introduced longer registry-heavy sequences and different benign workloads. HMM recall fell sharply and DBSCAN flagged 58 of 140 benign test traces. These errors show distinct failure modes at the recorded operating points: a permissive HMM cutoff missed positive-label traces, and a restricted density reference left legitimate behavior outside normal neighborhoods.
+
+The 15-epoch HMM objective improved on benign fit sequences despite low test recall. Extending training to 50 epochs and limiting runs of identical observations reduced the influence of long repeated bursts but yielded only 1.25\% recall under the corresponding benign-only calibration. Training likelihood and held-out detection answer different questions. Revised cleaning and broader benign calibration produced the next recorded operating point at a threshold of 1.8003 and recall of 33.05\%.
+
+\subsection{Labeled threshold calibration}
+The latest experiment used separate benign and malware score distributions to choose an HMM cutoff of 1.2236. The recorded recall rose to 97.31\%, and benign alarms increased from 4 to 8 across the two runs. These changes describe the reported configurations. The malware test partitions differ, so subtracting the two recalls would not isolate the effect of calibration. A controlled experiment would compare both threshold rules using a fixed model and one untouched evaluation set.
+
+On the latest test (Table~\ref{tab:latest}), DBSCAN caught 2,389 additional positive-label traces and produced 11 additional benign alarms. The trainer exported DBSCAN because its F1 was higher. The benchmark thus also functions as a model-selection set. Evaluation after choosing an operational model requires a separately locked test set.
+
+\section{Threats to Validity and Future Work}
+\label{sec:validity}
+Behavioral variation occurs when execution changes. A first run may load modules that a later run reuses, and a legitimate updater may spawn helpers or generate dense file and network activity. Windows version, installed applications, services, user interaction, and scheduling can change sequences even after grouping. Observation variation occurs when execution is similar but a provider, logging policy, sandbox hook, capture window, or event budget changes the record. A finite scan can miss a lifetime's start, termination, or decisive short interval. Canonicalization aligns the vocabulary while the probability of observing a symbol remains source-dependent.
+
+Here, benign and malware labels are strongly associated with Windows versus CAPEv2 instrumentation. The models can exploit that association through token coverage, repeated calls, trace boundaries, or event-pair frequencies. A trace from a malware report may represent a helper or system process. A rare clean program can be flagged when the benign reference lacks a similar trace. Process-level verdicts support triage. Confirming malicious behavior requires additional evidence.
+
+The latest 86 benign traces came from two sessions. Traces in the same report or session share environment and workload, so treating them as independent trials can understate uncertainty. The benchmark is overwhelmingly positive-label, and its F1 and precision cannot be transferred unchanged to a host with predominantly benign activity. For prevalence \(\rho\), expected alert precision under fixed error rates is
+\begin{equation}
+\frac{\rho\,\operatorname{Recall}}
+{\rho\,\operatorname{Recall}+(1-\rho)\operatorname{FPR}}.
+\end{equation}
+Even this expression assumes the error rates transfer. The reported runs provide no independent live Windows validation.
+
+Future evaluation should collect more clean hosts under a stable sensor configuration, obtain matched instrumentation for both labels, and report errors by host, workload, and family. An ablation could compare global, per-lifetime, and ancestry-aware representations on identical recordings and disjoint partitions. Group-aware uncertainty estimates and false alarms per host-hour would improve threshold selection. An ancestry-aware detector could recover dependencies omitted by independent lifetime scoring, and remains a separate research direction.
+
+\section{Deployment and Reproducibility}
+\label{sec:deployment}
+Argus uses Python for data preparation and supervision of the Windows collectors, NumPy for HMM training and scoring, and scikit-learn for vectorization, scaling, density fitting, and nearest-core distances. Windows access uses the event log and ETW collection tools, including \texttt{logman}, PowerShell, and \texttt{tracerpt}. The optional pywin32 reader provides native event access. The project uses joblib artifacts and a FastAPI application served by Uvicorn.
+
+To reproduce the benchmark with the same local inputs, preserve the original reports, export known-clean captures with \texttt{scripts.capture\_benign}, prepare labeled WinMET reports with \texttt{scripts.prepare\_dataset}, and run \texttt{scripts.train}. Record the source revision, provider configuration, report and session identities for each split, package versions, trace limits, and detector settings. Model export writes \path{models/best_model.joblib} by default. The scanner loads the artifact at startup and honors the \path{ARGUS_MODEL_PATH} override.
+
+The route \texttt{GET} \path{/api/v1/scan} scores the host running Argus. Its response includes host and collector metadata, raw and normalized event counts, grouped process counts, detector metadata, and per-process scores and decisions. PID, process name, and resolved start make the result traceable to the scored execution. The server starts locally with \texttt{python main.py} and listens on \texttt{127.0.0.1:8000}. Its default 2~s ETW window differs from the 15-minute benign training capture. The live scan uses kernel process tracing and attempts to add the network provider. The benign capture also enables kernel file and registry providers. Sysmon and auxiliary event channels can still supply file or registry events during scans. These differences can change what evidence reaches the same feature encoder.
+
+\begin{table}[!t]
+\caption{On-Demand Scanner Query Parameters}
+\label{tab:api}
+\centering\small
+\begin{tabular}{@{}lrr@{}}
+\toprule
+Parameter & Default & Range \\
+\midrule
+\texttt{max\_events} & 1,000 & 10--10,000 \\
+\texttt{min\_events} & 3 & 1--100 \\
+\texttt{max\_events\_per\_process} & 2,000 & 10--10,000 \\
+\texttt{etw\_capture\_seconds} & 2.0 & 0.5--10.0 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Conclusion}
+Argus turns heterogeneous Windows observations into ordered behavioral traces by resolving identity before grouping and keeping process metadata distinct from model inputs. This choice reduces unrelated interleaving and makes anomaly decisions attributable to individual executions. The sequence and density detectors expose different trade-offs on the same representation. Their offline results establish two measured operating points under report-derived labels. Matched-source data, a direct grouping ablation, and independent Windows validation are required to determine how well the representation and thresholds transfer to deployment.
+
+\begin{thebibliography}{00}
+\bibitem{winmet}
+R. Raducu, A. Villagrasa-Labrador, R. J. Rodr{\'i}guez, and P. {\'A}lvarez, \textquotedblleft WinMET dataset,\textquotedblright{} Zenodo, 2025, doi: \href{https://doi.org/10.5281/zenodo.12647555}{10.5281/zenodo.12647555}.
+\bibitem{sysmon}
+Microsoft, \textquotedblleft Sysmon,\textquotedblright{} \emph{Microsoft Sysinternals}. [Online]. Available: \url{https://learn.microsoft.com/en-us/sysinternals/downloads/sysmon}
+\bibitem{etw}
+Microsoft, \textquotedblleft About event tracing,\textquotedblright{} \emph{Windows Win32 documentation}. [Online]. Available: \url{https://learn.microsoft.com/en-us/windows/win32/etw/about-event-tracing}
+\bibitem{cape}
+CAPE Sandbox, \textquotedblleft Processing modules,\textquotedblright{} \emph{CAPE Sandbox Documentation}. [Online]. Available: \url{https://capev2.readthedocs.io/en/latest/customization/processing.html}
+\bibitem{rabiner}
+L. R. Rabiner, \textquotedblleft A tutorial on hidden Markov models and selected applications in speech recognition,\textquotedblright{} \emph{Proc. IEEE}, vol. 77, no. 2, pp. 257--286, 1989, doi: \href{https://doi.org/10.1109/5.18626}{10.1109/5.18626}.
+\bibitem{ester}
+M. Ester, H.-P. Kriegel, J. Sander, and X. Xu, \textquotedblleft A density-based algorithm for discovering clusters in large spatial databases with noise,\textquotedblright{} in \emph{Proc. 2nd Int. Conf. Knowledge Discovery and Data Mining}, 1996, pp. 226--231. [Online]. Available: \url{https://cdn.aaai.org/KDD/1996/KDD96-037.pdf}
+\end{thebibliography}
+\end{document}
