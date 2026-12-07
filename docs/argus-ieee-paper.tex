@@ -689,8 +689,8 @@ classification result nor evidence that these differences generalize.
 The experimental unit is a trace associated with a process lifetime. The split unit is the enclosing benign session or malware report. Keeping all traces of one session or report in one partition prevents direct sharing of execution context between calibration and test. It does not establish separation by physical host, workload, or malware family. Benign session assignment uses deterministic ordering by observed event diversity, trace count, and session identifier, followed by a repeating allocation to fitting, calibration, and test. The latest malware split assigns approximately every fifth ordered report identifier to calibration and the other reports to evaluation.
 
 \begin{table}[!t]
-\caption{Latest Offline Evaluation Partitions}
-\label{tab:partitions}
+\caption{Historical Evaluation Partitions Before the RADAR Import}
+\label{tab:historical-partitions}
 \centering\small
 \begin{tabular}{@{}lrr@{}}
 \toprule
@@ -708,7 +708,7 @@ Malware test & 2,716 & 91,736 \\
 \end{tabular}
 \end{table}
 
-Table~\ref{tab:partitions} counts usable inputs in the local benchmark. The malware reports come from WinMET Volume~2 \cite{winmet}, whose published archive contains a larger collection than the local report subset. The benign fit partition supplies HMM parameter estimates. The benign calibration partition supplies state-count selection and a score reference for threshold choice. The current labeled decision rule also uses the malware calibration partition. DBSCAN fits its feature machinery and normal core regions on the 210 traces in the combined benign fit and calibration partitions. Test traces are excluded from both parameter fits and threshold calibration.
+Table~\ref{tab:historical-partitions} records the nine benign sessions and WinMET Volume~2 malware reports used in the historical benchmark. Table~\ref{tab:combined-benign} gives the current benign counts. The benign fit partition supplies HMM parameter estimates. The benign calibration partition supplies state-count selection and, together with the malware calibration partition, determines the decision threshold. DBSCAN fits its feature extractor and core regions on the combined benign fit and calibration partitions. Test traces are excluded from both parameter fits and threshold calibration.
 
 Let TP and FN count flagged and unflagged positive-label traces, and FP and TN count flagged and unflagged benign traces, respectively. We report positive-label recall, benign false-positive rate (FPR), and F1:
 \begin{align}
@@ -775,8 +775,28 @@ considers \(K\in\{8,10,12\}\). Each search selects its HMM by mean
 benign calibration loss and sets the decision threshold by balanced
 accuracy on the labeled calibration data before scoring the test set.
 
-The benign split contains 303 fit traces, 1,153 calibration traces,
-and 64 test traces. All 1,090 RADAR goodware sequences come from one
+\begin{table}[!t]
+\caption{Current Benign Corpus Used in the Combined-Corpus Sweep}
+\label{tab:combined-benign}
+\centering\small
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+Partition & Sessions & Traces & Events \\
+\midrule
+Fit & 7 & 303 & 114,390 \\
+Calibration & 3 & 1,153 & 67,611 \\
+Test & 2 & 64 & 22,465 \\
+\textbf{Total} & \textbf{12} & \textbf{1,520} & \textbf{204,466} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The current benign corpus contains 430 traces and 167,341 events
+from 11 local Windows sessions, plus 1,090 sequences and 37,125
+events from one RADAR goodware session. Table~\ref{tab:combined-benign}
+counts events after loading and before the HMM repeat cap. Across
+all benign partitions, that cap leaves 70,867 observations.
+All 1,090 RADAR goodware sequences come from one
 session in the calibration partition, so that capture dominates the
 trace-weighted selection criterion. The benign test traces come from
 two local Windows sessions. The malware split contains 19,744
