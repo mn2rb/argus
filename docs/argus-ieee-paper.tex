@@ -365,6 +365,10 @@ accepts traces with at least three events and keeps the first
 2,000 per trace. The compact reader removes malformed rows and
 unsupported symbols before clipping. Older compact artifacts can
 already have lost observations during earlier compaction. The
+raw grouper and compact reader discard traces whose retained
+observations consist entirely of process creation and termination.
+Creation and termination remain in traces with other activity.
+The
 gzip-compressed compact report stores the ordered canonical types
 with a subset of execution metadata. It omits raw event
 timestamps, call arguments, and per-event targets. The
@@ -546,7 +550,7 @@ The vectorizer treats the ordered sequence as a document and counts adjacent pai
  w_q(T_g)=f_q(T_g)\left[1+\log\frac{1+M}{1+m_q}\right].
  \label{eq:meth:tfidf}
 \end{equation}
-The bigram block uses \(\ell_2\) normalization. The fitted vocabulary retains up to 35 bigrams. New pairs outside the vocabulary do not contribute a coordinate at inference. The implementation concatenates the rate and TF--IDF vectors into at most 46 dimensions and standardizes each coordinate with statistics estimated on the benign reference pool. Rate coordinates summarize the whole trace and bigrams capture local order. Two traces can have equal rates but different bigram patterns. Conversely, DBSCAN loses ordering information beyond the retained pair counts.
+The bigram block uses \(\ell_2\) normalization. The fitted vocabulary retains up to 35 bigrams. New pairs outside the vocabulary do not contribute a coordinate at inference. The implementation standardizes the concatenated rate and TF--IDF coordinates using statistics estimated on the benign reference pool. The default vector has 46 dimensions, comprising 11 event rates and 35 bigram slots. Unused slots are set to zero after scaling. Rate coordinates summarize the whole trace and bigrams capture local order. Two traces can have equal rates but different bigram patterns. Conversely, DBSCAN loses ordering information beyond the retained pair counts.
 
 The reference pool uses the benign fit and calibration partitions together, totaling 210 traces in the reported run. The clustering step receives their standardized vectors without class labels. Using the density rule of Ester \emph{et al.}~\cite{ester}, a reference vector is a core point if at least \texttt{min\_samples} reference vectors, including the point itself, lie within radius \(\epsilon\). The reported settings are \(\epsilon=3.5\) and \texttt{min\_samples}$=3$. The deployed detector holds the resulting set of core vectors \(\mathcal C\) fixed. Given standardized test features \(\phi(T_g)\), it uses
 \begin{equation}
@@ -708,7 +712,7 @@ Malware test & 2,716 & 91,736 \\
 \end{tabular}
 \end{table}
 
-Table~\ref{tab:historical-partitions} records the nine benign sessions and WinMET Volume~2 malware reports used in the historical benchmark. Table~\ref{tab:combined-benign} gives the current benign counts. The benign fit partition supplies HMM parameter estimates. The benign calibration partition supplies state-count selection and, together with the malware calibration partition, determines the decision threshold. DBSCAN fits its feature extractor and core regions on the combined benign fit and calibration partitions. Test traces are excluded from both parameter fits and threshold calibration.
+Table~\ref{tab:historical-partitions} records the nine benign sessions and WinMET Volume~2 malware reports used in the historical benchmark. Table~\ref{tab:cleaned-benign} gives the current benign counts. The benign fit partition supplies HMM parameter estimates. The benign calibration partition supplies state-count selection and, together with the malware calibration partition, determines the decision threshold. DBSCAN fits its feature extractor and core regions on the combined benign fit and calibration partitions. Test traces are excluded from both parameter fits and threshold calibration.
 
 Let TP and FN count flagged and unflagged positive-label traces, and FP and TN count flagged and unflagged benign traces, respectively. We report positive-label recall, benign false-positive rate (FPR), and F1:
 \begin{align}
@@ -776,7 +780,7 @@ benign calibration loss and sets the decision threshold by balanced
 accuracy on the labeled calibration data before scoring the test set.
 
 \begin{table}[!t]
-\caption{Current Benign Corpus Used in the Combined-Corpus Sweep}
+\caption{Benign Corpus Used in the Earlier Hidden-State Sweep}
 \label{tab:combined-benign}
 \centering\small
 \begin{tabular}{@{}lrrr@{}}
@@ -791,7 +795,7 @@ Test & 2 & 64 & 22,465 \\
 \end{tabular}
 \end{table}
 
-The current benign corpus contains 430 traces and 167,341 events
+The earlier sweep used 430 traces and 167,341 events
 from 11 local Windows sessions, plus 1,090 sequences and 37,125
 events from one RADAR goodware session. Table~\ref{tab:combined-benign}
 counts events after loading and before the HMM repeat cap. Across
@@ -833,6 +837,62 @@ comparison measures the complete search and calibration procedure.
 DBSCAN achieved the highest F1 and was exported by both experiment
 runs. The twelve-state HMM produced the fewest benign alarms.
 
+\subsection{Notebook Evaluation After Preprocessing}
+The current benign corpus includes 729 traces from 14 local
+Windows sessions and 1,086 traces from one RADAR goodware
+session. Table~\ref{tab:cleaned-benign} counts events after
+canonical filtering and trace clipping, before length-outlier trimming
+and the HMM repeat cap. After lifecycle-only filtering, the malware
+corpus contains 112,236 traces from 3,454 reports. The notebook run
+uses 21,569 malware traces for calibration and 90,667 for testing.
+
+\begin{table}[!t]
+\caption{Current Benign Corpus Before Fit-Split Outlier Trimming}
+\label{tab:cleaned-benign}
+\centering\small
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+Partition & Sessions & Traces & Events \\
+\midrule
+Fit & 9 & 1,493 & 186,091 \\
+Calibration & 3 & 155 & 67,032 \\
+Test & 3 & 167 & 57,544 \\
+\textbf{Total} & \textbf{15} & \textbf{1,815} & \textbf{310,667} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The notebook run removes unusually long traces from the benign
+fit partition. It estimates the upper Tukey fence \(Q_3+1.5\,\mathrm{IQR}\)
+on \(\log(1+L)\), where \(L\) is the retained event count. The
+observed fence corresponds to 1,083.5 events and removes 49 traces,
+leaving 1,444 fit sequences and 41,535 encoded HMM observations.
+The 155 benign calibration traces remain available for threshold
+calibration and are included in the DBSCAN reference pool of
+1,599 vectors. Test traces retain their original lengths after
+the standard per-trace cap.
+
+\begin{table}[!t]
+\caption{Held-Out Notebook Results After Preprocessing}
+\label{tab:notebook-results}
+\centering\small
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+Detector & Recall & Benign alarms & F1 \\
+\midrule
+HMM, 12 states & 98.53\% & 67/167 & 0.9922 \\
+DBSCAN & 99.33\% & 17/167 & 0.9966 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The notebook comparison fixes the HMM at 12 states for 50 epochs
+and uses the same held-out reports for both detectors.
+Table~\ref{tab:notebook-results} reports the resulting operating
+points. The input corpus, filtering, and partitions differ from
+those of the earlier sweep, so the table cannot isolate the
+effect of length trimming.
+
 \section{Threats to Validity and Future Work}
 \label{sec:validity}
 Behavioral variation occurs when execution changes. A first run may load modules that a later run reuses, and a legitimate updater may spawn helpers or generate dense file and network activity. Windows version, installed applications, services, user interaction, and scheduling can change sequences even after grouping. Observation variation occurs when execution is similar but a provider, logging policy, sandbox hook, capture window, or event budget changes the record. A finite scan can miss a lifetime's start, termination, or decisive short interval. Canonicalization aligns the vocabulary while the probability of observing a symbol remains source-dependent.
@@ -853,6 +913,13 @@ Future evaluation should collect more clean hosts under a stable sensor configur
 Argus uses Python for data preparation and supervision of the Windows collectors, NumPy for HMM training and scoring, and scikit-learn for vectorization, scaling, density fitting, and nearest-core distances. Windows access uses the event log and ETW collection tools, including \texttt{logman}, PowerShell, and \texttt{tracerpt}. The optional pywin32 reader provides native event access. The project uses joblib artifacts and a FastAPI application served by Uvicorn.
 
 To reproduce the WinMET-only benchmark, export the original known-clean captures with \texttt{scripts.capture\_benign}, prepare the original WinMET subset with \texttt{scripts.prepare\_dataset}, and point \texttt{scripts.train} at those inputs with \path{--benign-dir} and \path{--malware-dir}. To reproduce the combined-corpus sweep, use the default training directories with the retained RADAR reports and pass \path{--hmm-states 2 4 6 8 10 12} for the expanded search. Re-creating the RADAR reports from source requires restoring the raw archives locally. Record the source revision, provider configuration, report and session identities for each split, package versions, trace limits, and detector settings. Model export writes \path{models/best_model.joblib} by default. The sweep used separate \path{--output} paths. The scanner loads the configured artifact at startup and honors the \path{ARGUS_MODEL_PATH} override.
+
+The notebooks in \path{notebooks/} show the compact report as a
+DataFrame, expand and clean event rows, group them into process
+traces, and construct the categorical HMM and standardized
+DBSCAN inputs. Run \texttt{scripts.train} with
+\path{--hmm-states 12} and \path{--trim-benign-length-outliers}
+to use the notebook settings with the same local reports.
 
 The route \texttt{GET} \path{/api/v1/scan} scores the host running Argus. Its response includes host and collector metadata, raw and normalized event counts, grouped process counts, detector metadata, and per-process scores and decisions. PID, process name, and resolved start make the result traceable to the scored execution. The server starts locally with \texttt{python main.py} and listens on \texttt{127.0.0.1:8000}. Its default 2~s ETW window differs from the 15-minute benign training capture. The live scan uses kernel process tracing and attempts to add the network provider. The benign capture also enables kernel file and registry providers. Sysmon and auxiliary event channels can still supply file or registry events during scans. These differences can change what evidence reaches the same feature encoder.
 

@@ -15,6 +15,7 @@ from preprocessing.event_parser import (
     read_cape_traces,
     write_compact_report,
 )
+from preprocessing.trace_outliers import trim_benign_length_outliers
 from server.ml_service import resolve_model_path
 
 
@@ -46,6 +47,8 @@ def main() -> None:
                         help="Hidden-state counts to compare on benign calibration data.")
     parser.add_argument("--hmm-percentile", type=float,
                         help="Use benign-only threshold calibration at this percentile.")
+    parser.add_argument("--trim-benign-length-outliers", action="store_true",
+                        help="Trim unusually long traces from the benign fit split.")
     parser.add_argument("--compact", type=Path)
     parser.add_argument("--delete-originals", action="store_true")
     args = parser.parse_args()
@@ -118,8 +121,16 @@ def main() -> None:
                     len(malware_calibration), len(calibration_ids),
                     len(malware_test), len(malware_sessions) - len(calibration_ids))
 
+    benign_fit = split_traces["fit"]
+    if args.trim_benign_length_outliers:
+        benign_fit, removed, limit = trim_benign_length_outliers(benign_fit)
+        if limit is not None:
+            logger.info("Benign fit trimming removed %d traces above %.1f events", len(removed), limit)
+        else:
+            logger.info("Benign fit trimming skipped because a stable length fence was unavailable")
+
     report, detectors = train_and_compare(
-        split_traces["fit"], split_traces["calibration"], split_traces["test"] + malware_test,
+        benign_fit, split_traces["calibration"], split_traces["test"] + malware_test,
         return_detectors=True,
         hmm_states=tuple(dict.fromkeys(args.hmm_states)),
         hmm_percentile=args.hmm_percentile or 95.0,

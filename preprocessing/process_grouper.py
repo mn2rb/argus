@@ -6,6 +6,9 @@ from math import isfinite
 from typing import Any
 
 
+LIFECYCLE_EVENT_TYPES = frozenset({"ProcessCreate", "ProcessTerminate"})
+
+
 @dataclass
 class ProcessInstance:
     """Represents a single process execution grouped by (session_id, source_pid, process_start_time)."""
@@ -53,7 +56,7 @@ def group_events_by_process(
     min_events: int = 3,
     max_events: int | None = 2000,
 ) -> list[ProcessInstance]:
-    """Drop malformed events and duplicates, then group and bound process traces."""
+    """Group bounded, deduplicated traces with at least one behavioral event."""
     grouped: dict[tuple[str, int, str], list[dict[str, Any]]] = defaultdict(list)
 
     for evt in events:
@@ -82,7 +85,9 @@ def group_events_by_process(
                 clipped.append(event)
                 if len(clipped) == max_events:
                     break
-        if len(clipped) < min_events:
+        if len(clipped) < min_events or not any(
+            event["event_type"] not in LIFECYCLE_EVENT_TYPES for event in clipped
+        ):
             continue
         first = clipped[0]
         instances.append(

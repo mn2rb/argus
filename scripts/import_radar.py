@@ -12,7 +12,7 @@ from zipfile import BadZipFile, ZipFile
 
 from preprocessing.event_parser import COMPACT_SUFFIX, SYSMON_EVENT_TYPES, write_compact_report
 from preprocessing.hmm_sequences import EVENT_VOCAB
-from preprocessing.process_grouper import ProcessInstance
+from preprocessing.process_grouper import LIFECYCLE_EVENT_TYPES, ProcessInstance
 
 
 ARCHIVES = (
@@ -45,6 +45,9 @@ def read_traces(rows: csv.DictReader, session: str, label: str, family: str,
         if len(events) < 3:
             continue
         events.sort(key=lambda event: event[0])
+        kinds = [kind for _, kind in events[:2000]]
+        if LIFECYCLE_EVENT_TYPES.issuperset(kinds):
+            continue
         traces.append(ProcessInstance(
             session_id=session,
             source_pid=synthetic_pid,
@@ -52,7 +55,7 @@ def read_traces(rows: csv.DictReader, session: str, label: str, family: str,
             process_name=executable.rsplit("\\", 1)[-1],
             label=label,
             family=family,
-            events=[{"event_type": kind} for _, kind in events[:2000]],
+            events=[{"event_type": kind} for kind in kinds],
         ))
     return traces
 

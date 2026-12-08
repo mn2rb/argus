@@ -11,8 +11,8 @@ class UnsupervisedProcessDBSCAN:
     - Groups dense regions into normal clusters (label >= 0) and isolates sparse
       outlier executions as noise (label == -1) based purely on spatial density
       (eps and min_samples).
-    - Data Fed: Fixed-length 54-D numerical vector per process execution
-      (11 normalized event rates + up to 35 TF-IDF sequence bigrams).
+    - Default input: 46 features per process execution
+      (11 normalized event rates and 35 TF-IDF sequence bigram slots).
     """
 
     def __init__(self, eps: float = 3.5, min_samples: int = 3):

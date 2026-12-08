@@ -6,7 +6,7 @@ from tempfile import NamedTemporaryFile
 from typing import Any
 
 from preprocessing.hmm_sequences import EVENT_VOCAB
-from preprocessing.process_grouper import ProcessInstance, group_events_by_process
+from preprocessing.process_grouper import LIFECYCLE_EVENT_TYPES, ProcessInstance, group_events_by_process
 
 SYSMON_EVENT_TYPES = {
     1: "ProcessCreate",
@@ -523,7 +523,7 @@ def read_cape_traces(path: Path, label: str, min_events: int, max_events: int) -
             if pid is None or pid <= 0:
                 continue
             clean_kinds = [kind for kind in kinds if isinstance(kind, str) and kind in EVENT_VOCAB][:max_events]
-            if len(clean_kinds) < min_events:
+            if len(clean_kinds) < min_events or LIFECYCLE_EVENT_TYPES.issuperset(clean_kinds):
                 continue
             parent = metadata[0] if metadata and isinstance(metadata[0], dict) else {}
             traces.append(ProcessInstance(
