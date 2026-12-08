@@ -921,6 +921,17 @@ DBSCAN inputs. Run \texttt{scripts.train} with
 \path{--hmm-states 12} and \path{--trim-benign-length-outliers}
 to use the notebook settings with the same local reports.
 
+Training uses the CPU by default. On a machine with an NVIDIA GPU
+and a CUDA-enabled PyTorch installation, pass \path{--cuda} to
+\texttt{scripts.train} or set \path{USE_CUDA = True} in either model
+notebook. The CUDA path runs the HMM's batched forward--backward
+updates and computes DBSCAN's radius-neighbor graph on the GPU.
+Feature preparation, DBSCAN cluster assignment, threshold
+calibration, and evaluation run on the CPU. Exported artifacts store
+the learned parameters and core vectors as NumPy arrays, so the CPU
+scanner can load them without PyTorch. The reported notebook
+results were produced with the CPU path.
+
 The route \texttt{GET} \path{/api/v1/scan} scores the host running Argus. Its response includes host and collector metadata, raw and normalized event counts, grouped process counts, detector metadata, and per-process scores and decisions. PID, process name, and resolved start make the result traceable to the scored execution. The server starts locally with \texttt{python main.py} and listens on \texttt{127.0.0.1:8000}. Its default 2~s ETW window differs from the 15-minute benign training capture. The live scan uses kernel process tracing and attempts to add the network provider. The benign capture also enables kernel file and registry providers. Sysmon and auxiliary event channels can still supply file or registry events during scans. These differences can change what evidence reaches the same feature encoder.
 
 \begin{table}[!t]
