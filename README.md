@@ -119,6 +119,20 @@ the benign reference pool without passing labels to the clustering algorithm.
 Training exports the detector with the highest F1 to `models/best_model.joblib`.
 Set `ARGUS_MODEL_PATH` in `.env` to configure the artifact location.
 
+On a machine with an NVIDIA GPU, install the CUDA-enabled PyTorch build for
+that machine in the Argus environment using the [PyTorch installation selector](https://pytorch.org/get-started/locally/).
+Then run:
+
+```bash
+python -m scripts.train --cuda
+```
+
+The flag runs HMM fitting and DBSCAN radius-neighbor calculations on the
+GPU. Feature preparation, DBSCAN cluster assignment, calibration, and
+evaluation run on the CPU. Exported artifacts load on the CPU scanner
+without PyTorch. To enable the same training path in either model notebook,
+set `USE_CUDA = True` in its setup cell.
+
 ### 4. Start the Windows scanner
 
 Copy the exported artifact to the Windows machine and run:

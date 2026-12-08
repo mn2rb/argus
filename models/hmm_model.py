@@ -40,7 +40,7 @@ class SemiSupervisedProcessHMM:
         self.transmat_: np.ndarray | None = None
         self.emissionprob_: np.ndarray | None = None
 
-    def fit(self, labeled_benign_instances: list[ProcessInstance]) -> "SemiSupervisedProcessHMM":
+    def fit(self, labeled_benign_instances: list[ProcessInstance], *, cuda: bool = False) -> "SemiSupervisedProcessHMM":
         benign_only = [inst for inst in labeled_benign_instances if inst.label == "benign"]
         max_repeat = getattr(self, "max_repeat", None)
         X, lengths = build_hmm_dataset(benign_only, max_repeat)
@@ -62,48 +62,67 @@ class SemiSupervisedProcessHMM:
             sequences.append(flat[idx : idx + L])
             idx += L
 
+        if cuda:
+            from models.cuda_training import hmm_batches, hmm_expectations, require_cuda
+
+            torch = require_cuda()
+            batches = list(hmm_batches(torch, sequences, device="cuda"))
+            startprob, transmat, emissionprob = (
+                torch.as_tensor(values, device="cuda")
+                for values in (startprob, transmat, emissionprob)
+            )
+
         logger.info("HMM fit on %d benign traces and %d events with %d hidden states | repeat cap %s",
                     len(lengths), X.size, K, max_repeat)
         for epoch in range(1, self.n_iter + 1):
             logger.info("HMM epoch %d/%d started", epoch, self.n_iter)
             started = perf_counter()
-            log_likelihood = 0.0
-            start_acc = np.full(K, self.smoothing)
-            trans_acc = np.full((K, K), self.smoothing)
-            emit_acc = np.full((K, V), self.smoothing)
+            if cuda:
+                start_acc, trans_acc, emit_acc, log_likelihood = hmm_expectations(
+                    torch, batches, startprob, transmat, emissionprob, self.smoothing,
+                )
+            else:
+                log_likelihood = 0.0
+                start_acc = np.full(K, self.smoothing)
+                trans_acc = np.full((K, K), self.smoothing)
+                emit_acc = np.full((K, V), self.smoothing)
 
-            for seq in sequences:
-                T = len(seq)
-                alpha, scales = self._forward_scaled(seq, startprob, transmat, emissionprob)
-                log_likelihood += float(np.log(scales).sum())
-                beta = self._backward_scaled(seq, transmat, emissionprob, scales)
+                for seq in sequences:
+                    T = len(seq)
+                    alpha, scales = self._forward_scaled(seq, startprob, transmat, emissionprob)
+                    log_likelihood += float(np.log(scales).sum())
+                    beta = self._backward_scaled(seq, transmat, emissionprob, scales)
 
-                gamma = alpha * beta
-                gamma /= np.maximum(gamma.sum(axis=1, keepdims=True), 1e-12)
+                    gamma = alpha * beta
+                    gamma /= np.maximum(gamma.sum(axis=1, keepdims=True), 1e-12)
 
-                start_acc += gamma[0]
-                for t in range(T):
-                    emit_acc[:, seq[t]] += gamma[t]
+                    start_acc += gamma[0]
+                    for t in range(T):
+                        emit_acc[:, seq[t]] += gamma[t]
 
-                if T > 1:
-                    for t in range(T - 1):
-                        xi = (
-                            alpha[t][:, None]
-                            * transmat
-                            * (emissionprob[:, seq[t + 1]] * beta[t + 1])[None, :]
-                        )
-                        xi_sum = xi.sum()
-                        if xi_sum > 0:
-                            trans_acc += xi / xi_sum
+                    if T > 1:
+                        for t in range(T - 1):
+                            xi = (
+                                alpha[t][:, None]
+                                * transmat
+                                * (emissionprob[:, seq[t + 1]] * beta[t + 1])[None, :]
+                            )
+                            xi_sum = xi.sum()
+                            if xi_sum > 0:
+                                trans_acc += xi / xi_sum
 
             startprob = start_acc / start_acc.sum()
-            transmat = trans_acc / trans_acc.sum(axis=1, keepdims=True)
-            emissionprob = emit_acc / emit_acc.sum(axis=1, keepdims=True)
+            transmat = trans_acc / trans_acc.sum(1)[:, None]
+            emissionprob = emit_acc / emit_acc.sum(1)[:, None]
             logger.info(
                 "HMM epoch %d/%d finished in %.2fs | pre-update mean log likelihood per event %.6f",
                 epoch, self.n_iter, perf_counter() - started, log_likelihood / X.size,
             )
 
+        if cuda:
+            startprob, transmat, emissionprob = (
+                values.cpu().numpy() for values in (startprob, transmat, emissionprob)
+            )
         self.startprob_ = startprob
         self.transmat_ = transmat
         self.emissionprob_ = emissionprob

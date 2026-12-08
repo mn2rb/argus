@@ -43,6 +43,7 @@ def main() -> None:
     parser.add_argument("--malware-dir", type=Path, default=Path("dataset/data/malware"))
     parser.add_argument("--benign-dir", type=Path, default=Path("dataset/data/benign"))
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--cuda", action="store_true", help="Use CUDA for HMM fitting and DBSCAN neighborhoods.")
     parser.add_argument("--hmm-states", type=int, nargs="+", default=[2, 4, 6],
                         help="Hidden-state counts to compare on benign calibration data.")
     parser.add_argument("--hmm-percentile", type=float,
@@ -55,6 +56,8 @@ def main() -> None:
     if args.compact is not None:
         if not args.compact.is_dir():
             parser.error("--compact requires a report directory.")
+        if args.cuda:
+            parser.error("--cuda is available for training only.")
         return compact_reports(args.compact, args.delete_originals)
     if args.delete_originals:
         parser.error("--delete-originals requires --compact.")
@@ -64,8 +67,19 @@ def main() -> None:
     if args.hmm_percentile is not None and not 0 < args.hmm_percentile < 100:
         parser.error("--hmm-percentile must be between 0 and 100.")
 
+    if args.cuda:
+        from models.cuda_training import require_cuda
+
+        try:
+            torch = require_cuda()
+        except RuntimeError as error:
+            parser.error(str(error))
+
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s",
                         datefmt="%H:%M:%S")
+
+    if args.cuda:
+        logger.info("CUDA training device: %s", torch.cuda.get_device_name())
 
     def load_reports(directory: Path, label: str):
         def progress(processed: int, total: int, traces: int) -> None:
@@ -132,6 +146,7 @@ def main() -> None:
     report, detectors = train_and_compare(
         benign_fit, split_traces["calibration"], split_traces["test"] + malware_test,
         return_detectors=True,
+        cuda=args.cuda,
         hmm_states=tuple(dict.fromkeys(args.hmm_states)),
         hmm_percentile=args.hmm_percentile or 95.0,
         malware_calibration=malware_calibration,

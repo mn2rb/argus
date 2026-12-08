@@ -4,5 +4,8 @@ pydantic>=2.6.0
 python-dotenv>=1.0.0
 requests>=2.31.0
 numpy>=1.26.0
+scipy
 scikit-learn>=1.4.0
+# For --cuda, install the CUDA-enabled wheel selected at https://pytorch.org/get-started/locally/.
+torch>=2.0
 pywin32>=306; sys_platform == "win32"

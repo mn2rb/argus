@@ -21,8 +21,8 @@ class UnsupervisedDBSCANDetector:
         self.extractor = extractor
         self.model = model
 
-    def fit(self, instances: list[ProcessInstance]) -> None:
-        self.model.fit_predict(self.extractor.fit_transform(instances))
+    def fit(self, instances: list[ProcessInstance], *, cuda: bool = False) -> None:
+        self.model.fit_predict(self.extractor.fit_transform(instances), cuda=cuda)
 
     def predict(self, instances: list[ProcessInstance]) -> tuple[np.ndarray, np.ndarray, float]:
         started = time.perf_counter()

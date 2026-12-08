@@ -19,6 +19,7 @@ def train_and_compare(
     test_instances: list[ProcessInstance],
     *,
     return_detectors: bool = False,
+    cuda: bool = False,
     hmm_states: tuple[int, ...] = (4,),
     hmm_percentile: float = 95.0,
     malware_calibration: list[ProcessInstance] | None = None,
@@ -30,7 +31,7 @@ def train_and_compare(
     best_loss = float("inf")
     hmm_model = None
     for states in hmm_states:
-        candidate = SemiSupervisedProcessHMM(n_components=states).fit(benign_train)
+        candidate = SemiSupervisedProcessHMM(n_components=states).fit(benign_train, cuda=cuda)
         loss = sum(candidate.anomaly_score(trace) for trace in benign_val) / len(benign_val)
         logger.info("HMM %d states | mean benign calibration loss %.6f", states, loss)
         if loss < best_loss:
@@ -68,7 +69,7 @@ def train_and_compare(
     logger.info("DBSCAN fitting %d reference traces | eps %.1f | min_samples %d",
                 len(unlabeled_pool), dbscan_model.eps, dbscan_model.min_samples)
     started = perf_counter()
-    dbscan_detector.fit(unlabeled_pool)
+    dbscan_detector.fit(unlabeled_pool, cuda=cuda)
     labels = dbscan_model.cluster_labels_
     logger.info("DBSCAN fit finished in %.2fs | %d clusters | %d noise traces",
                 perf_counter() - started, len(set(labels) - {-1}), (labels == -1).sum())
