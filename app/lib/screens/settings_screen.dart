@@ -51,7 +51,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       _maxEventsPerProcessCtrl.text = settings.maxEventsPerProcess.toString();
       _etwCtrl.text = settings.etwCaptureSeconds.toString();
       _reportFolderCtrl.text = settings.reportFolder;
-      _backendPathCtrl.text = settings.backendPythonPath ?? '';
+      _backendPathCtrl.text =
+          settings.backendPythonPath ?? BackendService.defaultMainScriptPath;
       _autoScanCtrl.text = settings.autoScanMinutes.toString();
       _loading = false;
     });
@@ -101,26 +102,18 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   }
 
   Future<void> _startBackend() async {
-    final path = _backendPathCtrl.text.trim();
-    if (path.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Enter the path to main.py'),
-          backgroundColor: Color(0xFFF59E0B),
-        ),
-      );
-      return;
-    }
-    final ok = await BackendService.start(path);
+    final path = _backendPathCtrl.text.trim().isEmpty
+        ? BackendService.defaultMainScriptPath
+        : _backendPathCtrl.text.trim();
+    final result = await BackendService.start(path);
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text(
-            ok ? 'Backend starting at $path' : 'Failed to start backend',
-          ),
-          backgroundColor: ok
+          content: Text(result.message),
+          backgroundColor: result.started
               ? const Color(0xFF3A1760)
               : const Color(0xFFF59E0B),
+          duration: const Duration(seconds: 10),
         ),
       );
     }
@@ -186,7 +179,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                     child: _textField(
                       _backendPathCtrl,
                       'Path to main.py',
-                      hint: 'C:\\Argus\\argus\\main.py',
+                      hint: '..\\main.py',
                     ),
                   ),
                   const SizedBox(width: 12),
@@ -201,7 +194,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               ),
               const SizedBox(height: 8),
               Text(
-                'Starts python main.py as a detached local process. Requires Windows (Sysmon/ETW).',
+                'Starts the backend and waits for its API. Requires a trained model artifact and Windows (Sysmon/ETW).',
                 style: const TextStyle(color: Color(0xFF8CA4AC), fontSize: 12),
               ),
 

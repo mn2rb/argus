@@ -26,17 +26,23 @@ FastAPI backend, shows scan results, and exports PDF/CSV reports on the PC.
 From the `argus/` (Python backend) directory:
 
 ```bash
-pip install -r requirements.txt
+python -m pip install -r requirements.txt
+python -m scripts.train   # requires prepared training data; writes models/best_model.joblib
 python main.py
 # server starts on http://127.0.0.1:8000
 ```
 
-For live scanning the backend needs Windows with Sysmon + ETW and an
-Administrator terminal (kernel ETW). Training the model happens offline:
+Install these packages with the same Python installation the app uses to launch
+`main.py`. If startup reports a missing module, run the install command above
+from the backend directory with that interpreter.
 
-```bash
-python -m scripts.train   # exports models/best_model.joblib
-```
+The trained `models/best_model.joblib` artifact is required to start the backend
+and is not included in the repository. Prepare the training data and export the
+model before using **Start backend** in the app.
+
+For live scanning the backend also needs Windows with Sysmon + ETW and an
+Administrator terminal (kernel ETW). Model training can be done ahead of time
+on a separate machine with the prepared training data.
 
 ## Run the Flutter app
 
@@ -92,7 +98,9 @@ FastAPI server for real scans.
 5. **Settings** — backend URL, scan parameters
    (`max_events`, `min_events`, `max_events_per_process`, `etw_capture_seconds`),
    report folder, auto-scan interval, mock mode, and a **Start backend** button
-   that launches `python main.py` from a configured path.
+   that launches `python main.py` from a configured path and reports startup
+   errors if the API does not become ready. With no saved path, the app defaults
+   to `../main.py` (the backend root next to the Flutter `app/` directory).
 
 ## Report export
 

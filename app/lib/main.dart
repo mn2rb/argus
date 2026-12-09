@@ -89,32 +89,23 @@ class _ShellState extends ConsumerState<Shell> {
 
     final settings = ref.read(settingsProvider);
 
-    // Default to the sibling `argus/main.py` when no path is configured.
+    // The backend repository root is the parent of the Flutter app directory.
     final backendPath = (settings.backendPythonPath ?? '').isNotEmpty
         ? settings.backendPythonPath!
-        : '../argus/main.py';
+        : BackendService.defaultMainScriptPath;
 
-    final started = await BackendService.start(backendPath);
-    if (!started) {
+    final result = await BackendService.start(backendPath);
+    if (!result.started) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Failed to start the local Argus backend.'),
+          SnackBar(
+            content: Text(result.message),
             backgroundColor: Colors.redAccent,
+            duration: const Duration(seconds: 10),
           ),
         );
       }
       return;
-    }
-
-    // Wait for the backend to become reachable before scanning.
-    final api = ref.read(apiServiceProvider);
-    var reachable = false;
-    for (var i = 0; i < 30 && !reachable; i++) {
-      reachable = await api.isReachable();
-      if (!reachable) {
-        await Future.delayed(const Duration(milliseconds: 500));
-      }
     }
 
     if (mounted) {

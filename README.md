@@ -40,7 +40,7 @@ exported model when the server starts.
 Run the commands in this guide from the repository root.
 
 ```bash
-pip install -r requirements.txt
+python -m pip install -r requirements.txt
 ```
 
 ### 2. Prepare training data
@@ -121,7 +121,7 @@ Set `ARGUS_MODEL_PATH` in `.env` to configure the artifact location.
 
 On a machine with an NVIDIA GPU, install the CUDA-enabled PyTorch build for
 that machine in the Argus environment using the [PyTorch installation selector](https://pytorch.org/get-started/locally/).
-Then run:
+PyTorch is optional and is not installed with the base requirements. Then run:
 
 ```bash
 python -m scripts.train --cuda
