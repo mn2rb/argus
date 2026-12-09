@@ -232,21 +232,16 @@ See **[`docs/architecture.md`](docs/architecture.md)** for the full layer-by-lay
 
 ## GitHub Actions
 
-The Ruff workflow runs `ruff check .` on pull requests and pushes to
-`master`. The Publish Argus paper workflow compiles
-`docs/argus-ieee-paper.tex` on every push to `master`, including merges.
-The PDF is available under **Artifacts** on the workflow run.
+The Ruff workflow runs `ruff check .` on pull requests and pushes to `master`.
 
-To also publish the PDF to another GitHub repository, configure these under
-**Settings → Secrets and variables → Actions** in the Argus repository.
+The paper is not built in CI. Compile it locally from the repository root:
 
-| Type | Name | Value |
-| --- | --- | --- |
-| Variable | `PAPER_PUBLISH_REPO` | Destination repository in `owner/repo` form |
-| Variable (optional) | `PAPER_PUBLISH_BRANCH` | Destination branch. Defaults to `master` |
-| Secret | `PAPER_PUBLISH_TOKEN` | Fine-grained personal access token scoped to the destination with **Contents: Read and write** |
+```bash
+tectonic docs/argus-ieee-paper.tex
+```
 
-The destination branch must already exist and permit automated pushes.
-The workflow commits and pushes `public/argus-ieee-paper.pdf` to the
-destination branch. You can trigger it manually from the Actions tab with
-Argus's `master` branch selected.
+or, with a TeX distribution installed:
+
+```bash
+latexmk -pdf docs/argus-ieee-paper.tex
+```
