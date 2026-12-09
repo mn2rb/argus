@@ -880,17 +880,21 @@ the standard per-trace cap.
 \toprule
 Detector & Recall & Benign alarms & F1 \\
 \midrule
-HMM, 12 states & 98.53\% & 67/167 & 0.9922 \\
+HMM, 12 states & 97.51\% & 759/3,226 & 0.9832 \\
 DBSCAN & 99.33\% & 17/167 & 0.9966 \\
 \bottomrule
 \end{tabular}
 \end{table}
 
-The notebook comparison fixes the HMM at 12 states for 50 epochs
-and uses the same held-out reports for both detectors.
+The notebook comparison fixes the HMM at 12 states for 50 epochs.
 Table~\ref{tab:notebook-results} reports the resulting operating
-points. The input corpus, filtering, and partitions differ from
-those of the earlier sweep, so the table cannot isolate the
+points. The HMM row comes from a later HMM notebook run whose benign
+test partition contained 3,226 traces, whereas the DBSCAN row uses
+the 167-trace partition of Table~\ref{tab:cleaned-benign}. The two
+rows therefore come from different benign snapshots. Their alarm
+denominators differ, and the table is not a same-corpus detector
+comparison. The input corpus, filtering, and partitions also differ
+from those of the earlier sweep, so the table cannot isolate the
 effect of length trimming.
 
 \section{Threats to Validity and Future Work}

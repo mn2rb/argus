@@ -229,3 +229,24 @@ See **[`docs/architecture.md`](docs/architecture.md)** for the full layer-by-lay
 - **[`docs/HMM.md`](docs/HMM.md)** — Mathematical formulation and sequential token representation for the Semi-Supervised Categorical HMM.
 - **[`docs/DBSCAN.md`](docs/DBSCAN.md)** — Behavioral feature extraction and density-based outlier detection for Unsupervised DBSCAN.
 - **[`docs/design.md`](docs/design.md)** — Concise pipeline summary and model paradigm comparison.
+
+## GitHub Actions
+
+The Ruff workflow runs `ruff check .` on pull requests and pushes to
+`master`. The Publish Argus paper workflow compiles
+`docs/argus-ieee-paper.tex` on every push to `master`, including merges.
+The PDF is available under **Artifacts** on the workflow run.
+
+To also publish the PDF to another GitHub repository, configure these under
+**Settings → Secrets and variables → Actions** in the Argus repository.
+
+| Type | Name | Value |
+| --- | --- | --- |
+| Variable | `PAPER_PUBLISH_REPO` | Destination repository in `owner/repo` form |
+| Variable (optional) | `PAPER_PUBLISH_BRANCH` | Destination branch. Defaults to `master` |
+| Secret | `PAPER_PUBLISH_TOKEN` | Fine-grained personal access token scoped to the destination with **Contents: Read and write** |
+
+The destination branch must already exist and permit automated pushes.
+The workflow commits and pushes `public/argus-ieee-paper.pdf` to the
+destination branch. You can trigger it manually from the Actions tab with
+Argus's `master` branch selected.

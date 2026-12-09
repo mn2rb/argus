@@ -1,0 +1,3 @@
+[lint.per-file-ignores]
+# Notebook setup locates the project root before importing repository modules.
+"notebooks/*.ipynb" = ["E402"]
