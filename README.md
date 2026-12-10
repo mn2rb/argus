@@ -154,6 +154,11 @@ set `USE_CUDA = True` in its setup cell.
 
 ### 4. Start the Windows scanner
 
+For a complete Windows workstation setup (Sysmon, `pywin32`, Python, model, and
+the desktop app), see Section 7.1 of
+[`docs/argus-project-report.pdf`](docs/argus-project-report.pdf). The supplied
+Sysmon configuration is [`configs/sysmon-argus.xml`](configs/sysmon-argus.xml).
+
 Copy the exported artifact to the Windows machine and run:
 
 ```bash
