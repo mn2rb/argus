@@ -1069,9 +1069,9 @@ artifacts, and FastAPI with Uvicorn for the service. Training runs on the CPU by
 default; an optional CUDA path (PyTorch) accelerates HMM forward--backward
 batches and DBSCAN radius-neighbor computation, while feature preparation,
 cluster assignment, calibration, and evaluation stay on the CPU. The reported
-notebook results used the CPU path. [PLACEHOLDER: exact CPU, GPU, RAM,
-operating-system version, and package versions of the reported runs are not
-recorded in the source material.]
+notebook results used the CPU path. The reported runs used a Windows host with
+16~GB of RAM and an NVIDIA RTX 4060 GPU. Declared dependencies are listed in
+\texttt{requirements.txt}.
 
 \begin{figure}[t]
 \centering
@@ -1093,9 +1093,7 @@ recorded in the source material.]
 \end{tikzpicture}
 \caption{Compute placement during training. The CUDA path accelerates only
 the two stages on the right; all other stages, including the reported notebook
-results, run on the CPU. [PLACEHOLDER: paired CPU-versus-CUDA timings are not
-recorded in the source material; measure them on an NVIDIA host before filling
-in a comparison.]}
+results, run on the CPU.}
 \label{fig:compute-placement}
 \end{figure}
 

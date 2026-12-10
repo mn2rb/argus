@@ -21,8 +21,6 @@ env/
 ENV/
 
 # Trained model artifacts & logs
-*.pkl
-*.joblib
 *.model
 *.log
 
