@@ -51,6 +51,9 @@ def test_dbscan_detector_fit_predict():
 def test_train_and_compare_report_shape():
     benign_train = _benign(8)
     benign_val = _benign(4, offset=100)
+    selection = _benign(2, offset=150) + [
+        _trace(301, "malware", ["ProcessCreate", "NetworkConnect", "RemoteThread"] * 4)
+    ]
     test = _benign(2, offset=200) + [
         _trace(300, "malware", ["ProcessCreate", "NetworkConnect", "RemoteThread"] * 4)
     ]
@@ -61,9 +64,13 @@ def test_train_and_compare_report_shape():
         test,
         hmm_states=(2,),
         hmm_percentile=95.0,
+        selection_instances=selection,
     )
 
-    assert set(report) >= {"counts", "SemiSupervised_HMM", "Unsupervised_DBSCAN"}
+    assert set(report) >= {"counts", "SemiSupervised_HMM", "Unsupervised_DBSCAN", "validation"}
     assert report["counts"]["eval_test_total"] == 3
+    assert report["counts"]["eval_selection_total"] == 3
     assert 0.0 <= report["SemiSupervised_HMM"]["f1_score"] <= 1.0
     assert 0.0 <= report["Unsupervised_DBSCAN"]["f1_score"] <= 1.0
+    assert 0.0 <= report["validation"]["SemiSupervised_HMM"]["f1_score"] <= 1.0
+    assert 0.0 <= report["validation"]["Unsupervised_DBSCAN"]["f1_score"] <= 1.0

@@ -107,14 +107,15 @@ The command records for 15 minutes by default. Use `--seconds` for a
 shorter capture. It saves the observed process traces in one session file in `dataset/data/benign/`. Capture coverage depends on
 your Windows logging configuration and event limits. To target one executable
 and its observed descendants instead, pass its path and arguments after `--`.
-Collect at least three usable sessions across different applications and normal
+Collect at least four usable sessions across different applications and normal
 workloads. Copy the benign folder to the training machine if needed.
 
 ### 3. Train and export the model
 
-Training requires at least three usable benign report sessions for fitting,
-calibration, and evaluation. Pass `--benign-dir` or `--malware-dir` to override
-the prepared folder locations.
+Training requires at least four usable benign report sessions for fitting,
+calibration, selection, and evaluation, plus at least three usable malware
+reports (two when using `--hmm-percentile`). Pass `--benign-dir` or
+`--malware-dir` to override the prepared folder locations.
 
 Before publishing results, record the exact local snapshot:
 
@@ -135,7 +136,8 @@ default, the HMM fits benign sequences and uses separate benign and malware
 reports to choose a threshold that maximizes balanced accuracy. Use
 `--hmm-percentile 95` for benign-only threshold calibration. DBSCAN fits on
 the benign reference pool without passing labels to the clustering algorithm.
-Training exports the detector with the highest F1 to `models/best_model.joblib`.
+Training selects the detector with the highest validation F1, exports it to
+`models/best_model.joblib`, and reports its locked test metrics.
 Set `ARGUS_MODEL_PATH` in `.env` to configure the artifact location.
 
 On a machine with an NVIDIA GPU, install the CUDA-enabled PyTorch build for
@@ -225,7 +227,7 @@ See **[`docs/architecture.md`](docs/architecture.md)** for the full layer-by-lay
 
 | File | What it does and where to help |
 |---|---|
-| [`train.py`](scripts/train.py) | Loads CAPEv2 reports and compact traces, splits benign traces by session, compares detectors, and exports the highest-F1 model. Improve dataset coverage, split reproducibility, or experiment reporting here. |
+| [`train.py`](scripts/train.py) | Loads CAPEv2 reports and compact traces, splits benign traces by session, compares detectors, selects the detector on a validation split, exports it, and reports locked test metrics. Improve dataset coverage, split reproducibility, or experiment reporting here. |
 | [`prepare_dataset.py`](scripts/prepare_dataset.py) | Builds the compact benign and malware training folders from CAPEv2 labels or an explicit label manifest. |
 | [`capture_benign.py`](scripts/capture_benign.py) | Records Windows process activity from Sysmon and ETW for benign training. |
 | [`main.py`](main.py) | Starts the local server on port 8000. Change how the service runs here. |

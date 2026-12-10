@@ -24,6 +24,10 @@ uses `/health` for reachability and records scan history locally.
   auto-scan, and paginate PDF exports.
 - [x] Remove unconditional PyTorch from the base requirements and record the
   scikit-learn version used to export the artifact.
+- [x] Select the exported model on a separate validation split instead of the
+  locked test set.
+- [x] Rebuild Figure 3.1, correct the Windows setup commands, and replace the
+  unexplained 67/167 alarm count.
 
 ## Release checklist
 

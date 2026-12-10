@@ -23,8 +23,9 @@ def train_and_compare(
     hmm_states: tuple[int, ...] = (4,),
     hmm_percentile: float = 95.0,
     malware_calibration: list[ProcessInstance] | None = None,
+    selection_instances: list[ProcessInstance] | None = None,
 ) -> dict[str, Any] | tuple[dict[str, Any], dict[str, Any]]:
-    """Fit both detectors on reference traces and score the same held-out traces."""
+    """Fit both detectors, score selection for model choice, and score test for reporting."""
     # 1. Semi-Supervised Categorical HMM (uses labeled benign train + labeled benign val)
     if not benign_val:
         raise ValueError("HMM calibration requires benign validation traces.")
@@ -82,6 +83,25 @@ def train_and_compare(
     logger.info("DBSCAN test | F1 %.4f | recall %.4f | false positive rate %.4f",
                 dbscan_report["f1_score"], dbscan_report["recall"], dbscan_report["false_positive_rate"])
 
+    validation_report = None
+    if selection_instances:
+        logger.info("Selecting the exported model on %d validation traces", len(selection_instances))
+        hmm_val_preds, _, hmm_val_latency = hmm_detector.predict(selection_instances)
+        hmm_val_report = compute_metrics(selection_instances, hmm_val_preds, hmm_val_latency)
+        dbscan_val_preds, _, dbscan_val_latency = dbscan_detector.predict(selection_instances)
+        dbscan_val_report = compute_metrics(selection_instances, dbscan_val_preds, dbscan_val_latency)
+        validation_report = {
+            "counts": {
+                "eval_selection_total": len(selection_instances),
+                "eval_selection_benign": sum(1 for i in selection_instances if i.label == "benign"),
+                "eval_selection_malware": sum(1 for i in selection_instances if i.label == "malware"),
+            },
+            "SemiSupervised_HMM": hmm_val_report,
+            "Unsupervised_DBSCAN": dbscan_val_report,
+        }
+        logger.info("Validation | HMM F1 %.4f | DBSCAN F1 %.4f",
+                    hmm_val_report["f1_score"], dbscan_val_report["f1_score"])
+
     report = {
         "counts": {
             "labeled_benign_train_for_hmm": len(benign_train),
@@ -95,6 +115,9 @@ def train_and_compare(
         "SemiSupervised_HMM": hmm_report,
         "Unsupervised_DBSCAN": dbscan_report,
     }
+    if validation_report is not None:
+        report["counts"].update(validation_report["counts"])
+        report["validation"] = validation_report
 
     if return_detectors:
         return report, {"hmm": hmm_detector, "dbscan": dbscan_detector}

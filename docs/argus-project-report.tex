@@ -420,24 +420,34 @@ links its score to the execution in the response.
 \centering
 \begin{tikzpicture}[
   x=1cm,y=1cm,font=\scriptsize,
-  block/.style={draw,rounded corners=2pt,align=center,minimum height=.56cm,text width=3.33cm,inner sep=2pt},
+  block/.style={draw,rounded corners=2pt,align=center,
+    minimum height=1.05cm,text width=5.2cm,inner sep=3pt},
+  wide/.style={block,text width=11.6cm},
   flow/.style={-{Stealth[length=2mm]},thin}
 ]
-\node[block,fill=blue!8] (win) at (0,0) {Windows host\\Sysmon and ETW records};
-\node[block,fill=orange!12] (cape) at (3.93,0) {WinMET sandbox reports\\CAPEv2 process and API records};
-\node[block] (winmap) at (0,-.98) {Normalize and resolve\\Windows process lifetimes};
-\node[block] (capemap) at (3.93,-.98) {Map reported calls and\\retain process boundaries};
-\node[block,text width=4.34cm,fill=blue!8] (traces) at (1.965,-1.99)
+\node[block,fill=blue!8] (win) at (0,0)
+  {Windows host\\Sysmon and ETW records};
+\node[block,fill=orange!12] (cape) at (6.4,0)
+  {WinMET sandbox reports\\CAPEv2 process and API records};
+\node[block] (winmap) at (0,-1.55)
+  {Normalize and resolve\\Windows process lifetimes};
+\node[block] (capemap) at (6.4,-1.55)
+  {Map reported calls and\\retain process boundaries};
+\node[wide,fill=blue!8] (traces) at (3.2,-3.15)
   {Ordered canonical traces and metadata\\compact storage on the offline path};
-\node[block] (fit) at (0,-3.02) {Offline partition, fit, calibrate\\and export selected detector};
-\node[block] (infer) at (3.93,-3.02) {On-demand host scoring\\ranked process-level results};
-\draw[flow] (win)--(winmap);
-\draw[flow] (cape)--(capemap);
-\draw[flow] (winmap.south)--(traces.north west);
-\draw[flow] (capemap.south)--(traces.north east);
-\draw[flow] (traces.south west)--(fit.north);
-\draw[flow] (traces.south east)--node[right,inner sep=1pt] {Windows only} (infer.north);
-\draw[flow] (fit.south) -- ++(0,-.39) -| node[pos=.25,below] {exported artifact} (infer.south);
+\node[block] (fit) at (0,-4.85)
+  {Offline partition, fit, calibrate\\and export selected detector};
+\node[block] (infer) at (6.4,-4.85)
+  {On-demand host scoring\\ranked process-level results};
+\draw[flow] (win.south)--(winmap.north);
+\draw[flow] (cape.south)--(capemap.north);
+\draw[flow] (winmap.south)--(winmap.south |- traces.north);
+\draw[flow] (capemap.south)--(capemap.south |- traces.north);
+\draw[flow] (fit.north |- traces.south)--(fit.north);
+\draw[flow] (infer.north |- traces.south)
+  -- node[right,inner sep=1pt,pos=.5] {Windows only} (infer.north);
+\draw[flow] (fit.south) -- ++(0,-.55) -|
+  node[pos=.5,below] {exported artifact} (infer.south);
 \end{tikzpicture}
 \caption{Argus architecture. Both sources contribute offline traces.
 Online scoring uses local Windows traces and the selected fitted
@@ -496,14 +506,16 @@ The training entry point loads benign and malware traces, splits them, fits both
 detectors, evaluates them, and exports the better one. Benign sessions are
 ordered deterministically by event diversity, trace count, and session
 identifier, then allocated cyclically to \texttt{fit}, \texttt{calibration},
-\texttt{test}, \texttt{fit}, \texttt{fit} --- roughly 60/20/20 while keeping
-each session intact. Malware reports are split at report level; by default
-every fifth ordered report goes to calibration. The HMM is fitted on benign fit
-data, its state count chosen by mean calibration loss, and its threshold
-calibrated on benign calibration data with (by default) malware calibration
-traces, or on benign scores alone at a percentile. DBSCAN fits its extractor
-and cores on the combined benign fit and calibration pool without labels. Both
-score the same test set; the highest-F1 artifact is exported.
+\texttt{selection}, \texttt{test}, \texttt{fit} --- roughly 40/20/20/20 while
+keeping each session intact. Malware reports are split at report level; every
+fifth ordered report goes to calibration, the next fifth to selection, and the
+remaining reports to the locked test set. The HMM is fitted on benign fit data,
+its state count chosen by mean calibration loss, and its threshold calibrated
+on benign calibration data with (by default) malware calibration traces, or on
+benign scores alone at a percentile. DBSCAN fits its extractor and cores on the
+combined benign fit and calibration pool without labels. Both detectors are
+scored on the selection partition to choose the exported model; the selected
+model is then scored once on the locked test set for reporting.
 
 \section{On-demand detection architecture}
 Figure~\ref{fig:meth:lifecycle} distinguishes the lifecycles. Offline
@@ -889,17 +901,17 @@ only one that never receives labels.
 \section{Model training and calibration}
 \emph{Purpose:} produce one deployable detector. \emph{Input:} benign and
 malware traces from the configured directories. \emph{Processing:} require at
-least three usable benign sessions, reject overlapping report IDs, build the
-session split, optionally split malware for calibration, select the HMM state
-count, calibrate the threshold (percentile or balanced accuracy, ties to the
-higher cutoff), fit DBSCAN on the benign pool, score both on the shared test
-set, and export the higher-F1 detector with its selection reason and scores.
-\emph{Output:} a JSON metric report and a joblib artifact. New exports also
-record the session fingerprints of the benign and malware corpora and warn if
-the scikit-learn version differs from the runtime. Model selection currently
-uses the held-out test F1; the report treats those figures as optimistic until a
-separate validation split is used. \emph{Role:} turns the two paradigms into
-comparable operating points.
+least four usable benign sessions and at least three usable malware reports
+(two with \texttt{--hmm-percentile}), reject overlapping report IDs, build the
+fit, calibration, selection, and test partitions, optionally reserve malware
+calibration traces, select the HMM state count, calibrate the threshold
+(percentile or balanced accuracy, ties to the higher cutoff), fit DBSCAN on the
+benign pool, score both detectors on the selection partition, choose the
+validator, then score the chosen detector on the locked test set. \emph{Output:}
+a JSON metric report and a joblib artifact carrying validation and test scores,
+its selection reason, corpus fingerprints, and the scikit-learn version. The
+test metrics are not used to choose the artifact. \emph{Role:} turns the two
+paradigms into comparable operating points without test-set leakage.
 
 \section{Model serialization and loading}
 \emph{Purpose:} move a fitted detector to the scanner. \emph{Input:} the
@@ -976,7 +988,7 @@ process, prepared by \path{scripts.prepare_dataset} into
 family. \textbf{Benign Windows captures} are recorded on a known-clean host
 with \path{scripts.capture_benign} (Sysmon and ETW, 900~s and 100,000 events by
 default) or supplied as verified benign CAPEv2 reports; training requires at
-least three usable sessions. \textbf{RADAR} \cite{radar} Sysmon CSV logs are
+least four usable sessions. \textbf{RADAR} \cite{radar} Sysmon CSV logs are
 imported as compact sessions: one goodware session with 1,090 stored
 sequences (1,086 usable traces) and 62 ransomware sessions with 978 stored
 sequences (953 usable traces). Because these exports lack source PIDs
@@ -987,6 +999,7 @@ in one compressed report under \texttt{dataset/data/unlabeled}. It is not used
 for supervised evaluation, since that would require independent ground truth.
 
 \section{Preprocessing and partitioning}
+\label{sec:partitioning}
 Raw reports are normalized and grouped (Chapter~\ref{ch:implementation}):
 traces below three events or consisting only of lifecycle events are dropped
 and each trace is clipped to 2,000 events. Compact storage keeps ordered types
@@ -996,10 +1009,13 @@ Tukey fence on $\log(1+L)$.
 The split unit is the enclosing benign session or malware report, never the
 trace. Benign sessions are ordered by event diversity, trace count, and session
 identifier and allocated cyclically to \texttt{fit}, \texttt{calibration},
-\texttt{test}, \texttt{fit}, \texttt{fit} (roughly 60/20/20). Malware reports
-are split at report level; by default every fifth ordered report goes to
-calibration. This prevents sharing execution context between calibration and
-test but does not separate hosts, workloads, or malware families.
+\texttt{selection}, \texttt{test}, \texttt{fit} (roughly 40/20/20/20).
+Malware reports are split at report level; every fifth ordered report goes to
+calibration, the next fifth to selection, and the rest to test. This prevents
+sharing execution context between calibration, selection, and test, but does not
+separate hosts, workloads, or malware families. The notebooks use a three-way
+fit/calibration/test split for fixed-configuration comparisons; only the
+training entry point reserves the separate selection partition.
 
 \textbf{Snapshot note.} Configurations E1 and E2 are historical records with
 their own benign snapshots; they are retained to document how the operating
@@ -1112,7 +1128,7 @@ vectorization, scaling, density fitting, and nearest-core distances, joblib for
 artifacts, and FastAPI with Uvicorn for the service. Training runs on the CPU by
 default; an optional CUDA path (PyTorch) accelerates HMM forward--backward
 batches and DBSCAN radius-neighbor computation, while feature preparation,
-cluster assignment, calibration, and evaluation stay on the CPU. The reported
+cluster assignment, calibration, selection, and evaluation stay on the CPU. The reported
 notebook results used the CPU path. The reported runs used a Windows host with
 16~GB of RAM and an NVIDIA RTX 4060 GPU. Declared dependencies are listed in
 \texttt{requirements.txt}.
@@ -1182,7 +1198,9 @@ search selected six states and the expanded search twelve, with thresholds
 traces and produced ten fewer benign alarms than the default search. Each HMM
 had its own calibrated threshold, so the comparison measures the complete
 search and calibration procedure. DBSCAN achieved the highest F1 and was
-exported by both runs; the twelve-state HMM had the fewest benign alarms.
+exported by both runs; the twelve-state HMM had the fewest benign alarms. These
+historical runs selected on the test partition; the current trainer uses the
+separate validation partition described in Section~\ref{sec:partitioning}.
 
 \begin{table}[!t]
 \caption{Held-Out Results on the Combined Corpus}
@@ -1203,8 +1221,8 @@ DBSCAN & 99.20\% & 9/64 & 0.9959 \\
 Table~\ref{tab:notebook-results} reports the notebook operating points on the
 same 2,358-trace benign test partition and the same 90,667-trace malware test
 partition, so the two rows can be compared directly. The committed reference
-artifact records HMM $0.9803$ and DBSCAN $0.9967$ from a separate default search
-run; the notebook HMM row fixes 12 states and is not that search.
+artifact comes from a separate default search run documented in the model card;
+the notebook HMM row fixes 12 states and is not that search.
 
 \begin{table}[!t]
 \caption{Held-Out Notebook Results After Preprocessing}
@@ -1404,8 +1422,10 @@ reference set rather than by epochs.}
 \end{figure}
 
 \section{False-positive behavior}
-The benign alarm counts are the most deployment-relevant numbers: 8/86, 19/86,
-14/64, 4/64, 9/64, and 67/167 across the recorded runs. A process-level false
+The benign alarm counts are the most deployment-relevant numbers: 8/86 and
+19/86 in E1; 14/64, 4/64, and 9/64 in E2; and 89/2,358 and 53/2,358 in E3.
+The earlier 17/167 E3 partition is historical and has been superseded by the
+checked-out snapshot. A process-level false
 positive can come from a rare legitimate workload the benign reference lacks, or
 from instrumentation differences between reference and host. The radius sweep
 shows that $\epsilon$ directly controls the alarm count, so calibrating it is a
@@ -1517,8 +1537,10 @@ its canonical vocabulary.
 
 \begin{verbatim}
 $url = "https://download.sysinternals.com/files/Sysmon.zip"
-Invoke-WebRequest $url -OutFile Sysmon.zip
-Expand-Archive Sysmon.zip -DestinationPath C:\Sysmon
+New-Item -ItemType Directory -Force -Path C:\Sysmon | Out-Null
+Invoke-WebRequest $url -OutFile Sysmon.zip -UseBasicParsing
+Expand-Archive Sysmon.zip -DestinationPath C:\Sysmon -Force
+Unblock-File C:\Sysmon\Sysmon64.exe
 C:\Sysmon\Sysmon64.exe -accepteula -i C:\argus\configs\sysmon-argus.xml
 Get-Service Sysmon64
 Get-WinEvent -LogName Microsoft-Windows-Sysmon/Operational -MaxEvents 3
@@ -1561,6 +1583,9 @@ git clone https://github.com/mn2rb/argus.git C:\argus
 cd C:\argus
 py -3 -m pip install -r requirements.txt
 \end{verbatim}
+
+If Git is not installed, download the repository ZIP from GitHub, extract it to
+\path{C:\argus}, and run the same \texttt{pip} command from that folder.
 
 The repository includes a reference artifact at
 \path{models/best_model.joblib}. For a model trained on your own data, prepare
@@ -1609,7 +1634,7 @@ flutter build windows
 \end{verbatim}
 
 The executable is written under
-\path{app/build/windows/x64/Runner/Release/argus_app.exe}. The Flutter SDK is
+\path{app/build/windows/x64/runner/Release/argus_app.exe}. The Flutter SDK is
 only needed to build the client; end users can run the packaged executable.
 
 \subsection{Using the application}
@@ -1830,9 +1855,10 @@ Across the recorded configurations DBSCAN reached 99.20--99.92\% recall with
 2.25--22.09\% FPR, while the HMM ranged from 0.94--1.25\% recall under
 benign-only calibration to 97.31\% with labeled calibration and 96.96\% in the
 12-state notebook run on the checked-out snapshot. Because the benchmark is
-overwhelmingly positive, the classes use different instrumentation, and the
-test set also selects the exported model, these support an offline
-operating-point comparison, not deployable accuracy.
+overwhelmingly positive and the classes use different instrumentation, these
+support an offline operating-point comparison, not deployable accuracy. The
+trainer now selects the artifact on a separate validation partition and reserves
+the test partition for reporting.
 
 Limitations remain: no live Windows validation, no matched instrumentation, no
 cross-process context, report-inherited labels, a benign reference small

@@ -24,7 +24,8 @@ traces retain ordered event types and basic process metadata.
 ## Fit, compare, and export
 
 [Training](../scripts/train.py) splits benign traces by session into fitting,
-calibration, and evaluation groups. Both detectors fit on benign behavior.
+calibration, selection, and evaluation groups. Both detectors fit on benign
+behavior; the validation split chooses the exported model.
 
 | Detector | Inputs | Anomaly decision |
 |---|---|---|
@@ -33,8 +34,8 @@ calibration, and evaluation groups. Both detectors fit on benign behavior.
 
 Both models score the same held-out benign traces and malware reports.
 [Model comparison](../evaluation/compare_models.py) computes their metrics.
-Training exports the highest-F1 detector with its fitted preprocessing to
-`models/best_model.joblib`.
+Training exports the validation-selected detector with its fitted
+preprocessing to `models/best_model.joblib` and reports its locked test metrics.
 
 ## Scan a Windows host
 
