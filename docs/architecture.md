@@ -141,7 +141,7 @@ Because the two models operate on fundamentally different mathematical represent
 ### 3.5 Evaluation & Benchmarking Layer (`evaluation/`, `scripts/train.py`)
 
 - **Session-Based Splitting (`scripts/train.py`)**:
-  - Benign baseline sessions are partitioned by `session_id` into roughly **60% Train**, **20% Calibration**, and **20% Test** to prevent data leakage across processes from the same session.
+  - Benign baseline sessions are partitioned by `session_id` into roughly **40% Fit**, **20% Calibration**, **20% Selection**, and **20% Test** to prevent data leakage across processes from the same session. The selection split chooses the exported model; the test split is locked for reporting.
   - Test evaluation combines the held-out benign test instances with malware process executions parsed from CAPEv2 reports (`dataset/data/malware`).
 - **Metrics (`evaluation/metrics.py`, `evaluation/compare_models.py`)**:
   - Computes side-by-side **Precision**, **Recall**, **F1-Score**, **False Positive Rate (FPR)**, **Confusion Matrix (`tp`, `fp`, `tn`, `fn`)**, **Average Latency (ms/process)**, and **Per-Malware-Family Detection Breakdown**.

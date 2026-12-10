@@ -101,8 +101,12 @@ def main() -> None:
 
     benign = load_reports(args.benign_dir, "benign")
     sessions = sorted({instance.session_id for instance in benign})
-    if len(sessions) < 3:
-        parser.error(f"Need three usable benign CAPEv2 reports in {args.benign_dir}.")
+    # fit, calibration, selection, and test must each receive complete sessions.
+    if len(sessions) < 4:
+        parser.error(
+            f"Need four usable benign CAPEv2 reports in {args.benign_dir} "
+            "(fit, calibration, selection, and test)."
+        )
 
     malware = load_reports(args.malware_dir, "malware")
     if not malware:
@@ -120,7 +124,7 @@ def main() -> None:
     # Spread the observed event coverage across partitions while keeping sessions intact.
     ordered = sorted(sessions, key=lambda session: (event_coverage[session],
                                                    len(by_session[session]), session))
-    partitions = ("fit", "calibration", "test", "fit", "fit")
+    partitions = ("fit", "calibration", "selection", "test", "fit")
     split_sessions = {partition: [] for partition in partitions}
     for index, session in enumerate(ordered):
         split_sessions[partitions[index % len(partitions)]].append(session)
@@ -132,18 +136,36 @@ def main() -> None:
         logger.info("Benign %s | %d traces across %d sessions",
                     partition, len(traces), len(split_sessions[partition]))
     malware_calibration = []
-    malware_test = malware
+    malware_selection = []
+    malware_test = []
     malware_sessions = sorted({trace.session_id for trace in malware})
-    if args.hmm_percentile is None:
-        if len(malware_sessions) < 2:
-            parser.error("Need two usable malware reports for calibration and testing, or use --hmm-percentile.")
-        # Take roughly one report in five for calibration, keeping all its traces together.
-        calibration_ids = set(malware_sessions[::5])
-        malware_calibration = [trace for trace in malware if trace.session_id in calibration_ids]
-        malware_test = [trace for trace in malware if trace.session_id not in calibration_ids]
-        logger.info("Malware split | calibration %d traces (%d reports) | test %d traces (%d reports)",
-                    len(malware_calibration), len(calibration_ids),
-                    len(malware_test), len(malware_sessions) - len(calibration_ids))
+    minimum_malware_reports = 3 if args.hmm_percentile is None else 2
+    if len(malware_sessions) < minimum_malware_reports:
+        parser.error(
+            f"Need at least {minimum_malware_reports} usable malware reports for "
+            "selection and testing"
+            + (" and calibration" if args.hmm_percentile is None else "")
+            + "."
+        )
+    # Keep every report in exactly one partition. Every fifth report calibrates,
+    # the next fifth selects the model, and the rest are the locked test set.
+    calibration_ids = (
+        set(malware_sessions[::5]) if args.hmm_percentile is None else set()
+    )
+    selection_ids = set(malware_sessions[1::5]) if args.hmm_percentile is None else set(malware_sessions[::5])
+    test_ids = set(malware_sessions) - calibration_ids - selection_ids
+    if not selection_ids or not test_ids:
+        parser.error("The malware split produced an empty selection or test partition.")
+    malware_calibration = [trace for trace in malware if trace.session_id in calibration_ids]
+    malware_selection = [trace for trace in malware if trace.session_id in selection_ids]
+    malware_test = [trace for trace in malware if trace.session_id in test_ids]
+    logger.info(
+        "Malware split | calibration %d traces (%d reports) | selection %d traces "
+        "(%d reports) | test %d traces (%d reports)",
+        len(malware_calibration), len(calibration_ids),
+        len(malware_selection), len(selection_ids),
+        len(malware_test), len(test_ids),
+    )
 
     benign_fit = split_traces["fit"]
     if args.trim_benign_length_outliers:
@@ -153,32 +175,49 @@ def main() -> None:
         else:
             logger.info("Benign fit trimming skipped because a stable length fence was unavailable")
 
+    selection_instances = split_traces["selection"] + malware_selection
+    if not selection_instances:
+        parser.error("The selection split is empty; add more benign or malware sessions.")
     report, detectors = train_and_compare(
-        benign_fit, split_traces["calibration"], split_traces["test"] + malware_test,
+        benign_fit,
+        split_traces["calibration"],
+        split_traces["test"] + malware_test,
         return_detectors=True,
         cuda=args.cuda,
         hmm_states=tuple(dict.fromkeys(args.hmm_states)),
         hmm_percentile=args.hmm_percentile or 95.0,
         malware_calibration=malware_calibration,
+        selection_instances=selection_instances,
     )
-    f1 = {
+    validation = report.get("validation")
+    if validation is None:
+        parser.error("The trainer did not produce validation metrics.")
+    validation_f1 = {
+        "hmm": validation["SemiSupervised_HMM"]["f1_score"],
+        "dbscan": validation["Unsupervised_DBSCAN"]["f1_score"],
+    }
+    test_f1 = {
         "hmm": report["SemiSupervised_HMM"]["f1_score"],
         "dbscan": report["Unsupervised_DBSCAN"]["f1_score"],
     }
-    selected = max(f1, key=f1.__getitem__)
-    logger.warning(
-        "Model selection uses the held-out test set (F1 HMM %.4f, DBSCAN %.4f); "
-        "treat the exported benchmark as optimistic until a locked test split is used.",
-        f1["hmm"],
-        f1["dbscan"],
+    selected = max(validation_f1, key=validation_f1.__getitem__)
+    logger.info(
+        "Selected %s by validation F1 (HMM %.4f, DBSCAN %.4f); "
+        "locked test F1: HMM %.4f, DBSCAN %.4f",
+        selected.upper(),
+        validation_f1["hmm"],
+        validation_f1["dbscan"],
+        test_f1["hmm"],
+        test_f1["dbscan"],
     )
     path = save_model_artifact(
         {
             "selected_model": selected,
             "detector": detectors[selected],
-            "selection_reason": "Highest held-out F1",
-            "selection_data": "held-out test set",
-            "benchmark_f1": f1,
+            "selection_reason": "Highest validation F1",
+            "selection_data": "held-out validation set",
+            "selection_f1": validation_f1,
+            "benchmark_f1": test_f1,
             "trained_at": datetime.now(timezone.utc).isoformat(),
             "dataset": {
                 "benign_sessions": len(sessions),

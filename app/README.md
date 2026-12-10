@@ -67,7 +67,7 @@ flutter run -d windows
 flutter build windows
 ```
 
-Output: `build/windows/x64/Runner/Release/argus_app.exe`
+Output: `build/windows/x64/runner/Release/argus_app.exe`
 
 Minimum window size is enforced at 1100 × 700.
 

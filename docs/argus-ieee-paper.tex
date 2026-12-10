@@ -918,7 +918,7 @@ reference set rather than by epochs.}
 \section{Offline Training and On-Demand Inference}
 \label{sec:meth:inference}
 
-Fig.~\ref{fig:meth:lifecycle} distinguishes the two lifecycles. Offline training starts from known-clean Windows sessions. Repeated sessions provide examples of normal variation across applications and workloads. A single recording can leave relevant normal activity unrepresented. The trainer forms disjoint fit, calibration, and evaluation partitions at the session level for benign recordings and at the report level for malware-derived traces. One branch learns a categorical sequence model and calibrates its decision threshold. The other estimates a fixed feature transformation and benign density reference. These fitted quantities are retained in the serialized detector chosen by the trainer.
+Fig.~\ref{fig:meth:lifecycle} distinguishes the two lifecycles. Offline training starts from known-clean Windows sessions. Repeated sessions provide examples of normal variation across applications and workloads. A single recording can leave relevant normal activity unrepresented. The trainer forms disjoint fit, calibration, selection, and evaluation partitions at the session level for benign recordings and at the report level for malware-derived traces. One branch learns a categorical sequence model and calibrates its decision threshold. The other estimates a fixed feature transformation and benign density reference. Both are scored on the selection partition, and the selected fitted quantities are retained in the serialized detector; the evaluation partition is scored once for reporting.
 
 \begin{figure}[!t]
 \centering
@@ -1019,7 +1019,7 @@ classification result nor evidence that these differences generalize.
 
 \section{Experimental Design}
 \label{sec:experiment}
-The experimental unit is a trace associated with a process lifetime. The split unit is the enclosing benign session or malware report. Keeping all traces of one session or report in one partition prevents direct sharing of execution context between calibration and test. It does not establish separation by physical host, workload, or malware family. Benign session assignment uses deterministic ordering by observed event diversity, trace count, and session identifier, followed by a repeating allocation to fitting, calibration, and test. The latest malware split assigns approximately every fifth ordered report identifier to calibration and the other reports to evaluation.
+The experimental unit is a trace associated with a process lifetime. The split unit is the enclosing benign session or malware report. Keeping all traces of one session or report in one partition prevents direct sharing of execution context between calibration and test. It does not establish separation by physical host, workload, or malware family. Benign session assignment uses deterministic ordering by observed event diversity, trace count, and session identifier, followed by a repeating allocation to fitting, calibration, selection, and test. Malware reports assign approximately every fifth ordered report identifier to calibration, the next fifth to selection, and the rest to the locked evaluation set. The selection partition chooses the exported detector; the test partition is not used for model selection.
 
 \begin{table}[!t]
 \caption{Historical Evaluation Partitions Before the RADAR Import}
@@ -1164,8 +1164,10 @@ malware-labeled traces and produced ten fewer benign alarms
 than the default HMM search (Table~\ref{tab:state-sweep}).
 Each HMM used a separately calibrated threshold, so the
 comparison measures the complete search and calibration procedure.
-DBSCAN achieved the highest F1 and was exported by both experiment
-runs. The twelve-state HMM produced the fewest benign alarms.
+DBSCAN achieved the highest F1 and was exported by both historical
+experiment runs; those runs selected on the test partition and are retained as
+recorded. The current trainer selects on the separate validation partition
+instead. The twelve-state HMM produced the fewest benign alarms.
 
 \subsection{Notebook Evaluation After Preprocessing}
 The checked-out benign corpus includes 11,738 traces from 109 local
@@ -1221,9 +1223,8 @@ The notebook comparison fixes the HMM at 12 states for 50 epochs.
 Table~\ref{tab:notebook-results} reports the resulting operating
 points on the same 2,358-trace benign test partition and the same
 90,667-trace malware test partition, so the two rows can be compared
-directly. The committed reference artifact records HMM \(0.9803\) and DBSCAN
-\(0.9967\) from a separate default search run; the notebook HMM fixes 12 states
-and is not that search. The input corpus, filtering, and partitions still differ from
+directly. The committed reference artifact comes from a separate default search run; the
+notebook HMM fixes 12 states and is not that search. The input corpus, filtering, and partitions still differ from
 those of the earlier sweep, so the table cannot isolate the effect of
 length trimming.
 
