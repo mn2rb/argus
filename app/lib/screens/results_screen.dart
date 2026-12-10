@@ -174,6 +174,21 @@ class _ResultsScreenState extends ConsumerState<ResultsScreen> {
                   ],
                 ),
                 const Spacer(),
+                if (scanState.status == ScanStatus.running)
+                  OutlinedButton.icon(
+                    onPressed: () {
+                      if (ref.read(scanProvider.notifier).cancelScan()) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(content: Text('Scan cancelled.')),
+                        );
+                      }
+                    },
+                    icon: const Icon(Icons.close_rounded, size: 17),
+                    label: const Text('Cancel scan'),
+                  ),
+                if (scanState.status == ScanStatus.running &&
+                    scanState.scan != null)
+                  const SizedBox(width: 12),
                 if (scanState.scan != null)
                   Container(
                     padding: const EdgeInsets.symmetric(

@@ -94,9 +94,22 @@ class _ShellState extends ConsumerState<Shell> {
         ? settings.backendPythonPath!
         : BackendService.defaultMainScriptPath;
 
-    final result = await BackendService.start(backendPath);
+    final result = await BackendService.start(
+      backendPath,
+      onStatus: (message) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(message),
+              duration: const Duration(minutes: 5),
+            ),
+          );
+        }
+      },
+    );
     if (!result.started) {
       if (mounted) {
+        ScaffoldMessenger.of(context).hideCurrentSnackBar();
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(result.message),
@@ -109,6 +122,7 @@ class _ShellState extends ConsumerState<Shell> {
     }
 
     if (mounted) {
+      ScaffoldMessenger.of(context).hideCurrentSnackBar();
       ref.read(scanProvider.notifier).scan(settings);
     }
   }
@@ -152,10 +166,12 @@ class _ShellState extends ConsumerState<Shell> {
                             ),
                           ],
                         ),
-                        child: const Icon(
-                          Icons.remove_red_eye_rounded,
-                          color: Color(0xFF24103A),
-                          size: 23,
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(14),
+                          child: Image.asset(
+                            'assets/logo/logo.png',
+                            fit: BoxFit.contain,
+                          ),
                         ),
                       ),
                       const SizedBox(width: 12),

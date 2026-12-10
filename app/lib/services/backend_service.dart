@@ -9,13 +9,39 @@ class BackendStartResult {
   const BackendStartResult({required this.started, required this.message});
 }
 
+class _PythonPreparation {
+  final String? executable;
+  final List<String> arguments;
+  final String? error;
+
+  const _PythonPreparation(this.executable, this.arguments) : error = null;
+
+  const _PythonPreparation.error(this.error)
+    : executable = null,
+      arguments = const [];
+}
+
 /// Launches the local Argus backend and waits until its API is ready.
 class BackendService {
   static const defaultMainScriptPath = '../main.py';
   static const _apiReadyUrl = 'http://127.0.0.1:8000/openapi.json';
   static const _startupTimeout = Duration(seconds: 30);
+  static const _requiredModules = [
+    'fastapi',
+    'uvicorn',
+    'pydantic',
+    'dotenv',
+    'requests',
+    'numpy',
+    'scipy',
+    'sklearn',
+    'joblib',
+  ];
 
-  static Future<BackendStartResult> start(String mainScriptPath) async {
+  static Future<BackendStartResult> start(
+    String mainScriptPath, {
+    void Function(String message)? onStatus,
+  }) async {
     final script = await _resolveScript(mainScriptPath);
     if (!await script.exists()) {
       return BackendStartResult(
@@ -31,10 +57,28 @@ class BackendService {
       );
     }
 
+    final requirements = File(
+      '${script.parent.path}${Platform.pathSeparator}requirements.txt',
+    );
+    final python = await _preparePython(requirements, onStatus);
+    if (python.error != null) {
+      return BackendStartResult(started: false, message: python.error!);
+    }
+
     final output = StringBuffer();
     Process process;
     try {
-      process = await _launch(script, output);
+      process = await Process.start(python.executable!, [
+        ...python.arguments,
+        '-u',
+        script.path,
+      ], workingDirectory: script.parent.path);
+      process.stdout
+          .transform(utf8.decoder)
+          .listen((chunk) => _appendOutput(output, chunk));
+      process.stderr
+          .transform(utf8.decoder)
+          .listen((chunk) => _appendOutput(output, chunk));
     } on ProcessException catch (error) {
       return BackendStartResult(
         started: false,
@@ -76,6 +120,130 @@ class BackendService {
     );
   }
 
+  static Future<_PythonPreparation> _preparePython(
+    File requirements,
+    void Function(String message)? onStatus,
+  ) async {
+    final launchers = Platform.isWindows
+        ? <(String, List<String>)>[
+            ('python', const []),
+            ('py', const ['-3']),
+          ]
+        : <(String, List<String>)>[('python3', const []), ('python', const [])];
+    ProcessException? lastError;
+
+    for (final (executable, arguments) in launchers) {
+      ProcessResult check;
+      try {
+        check = await Process.run(executable, [
+          ...arguments,
+          '-c',
+          'import importlib.util; modules = ${_requiredModuleList()}; '
+              'print(",".join(name for name in modules '
+              'if importlib.util.find_spec(name) is None))',
+        ]);
+      } on ProcessException catch (error) {
+        lastError = error;
+        continue;
+      }
+
+      if (check.exitCode != 0) {
+        lastError = ProcessException(
+          executable,
+          arguments,
+          _processOutput(check),
+        );
+        continue;
+      }
+
+      final missing = check.stdout.toString().trim();
+      if (missing.isEmpty) {
+        return _PythonPreparation(executable, arguments);
+      }
+
+      if (!await requirements.exists()) {
+        return _PythonPreparation.error(
+          'Backend dependencies are missing ($missing), and '
+          '${requirements.path} was not found.',
+        );
+      }
+
+      onStatus?.call(
+        'Installing missing Python dependencies ($missing). '
+        'This may take a few minutes.',
+      );
+      ProcessResult install;
+      try {
+        install = await Process.run(executable, [
+          ...arguments,
+          '-m',
+          'pip',
+          'install',
+          '-r',
+          requirements.path,
+        ], workingDirectory: requirements.parent.path);
+      } on ProcessException catch (error) {
+        return _PythonPreparation.error(
+          'Could not install backend requirements: ${error.message}',
+        );
+      }
+      if (install.exitCode != 0) {
+        return _PythonPreparation.error(
+          'Could not install backend requirements:\n'
+          '${_processOutput(install)}',
+        );
+      }
+
+      ProcessResult verify;
+      try {
+        verify = await Process.run(executable, [
+          ...arguments,
+          '-c',
+          'import importlib.util; modules = ${_requiredModuleList()}; '
+              'print(",".join(name for name in modules '
+              'if importlib.util.find_spec(name) is None))',
+        ]);
+      } on ProcessException catch (error) {
+        return _PythonPreparation.error(
+          'Could not verify the installed backend requirements: '
+          '${error.message}',
+        );
+      }
+      final stillMissing = verify.stdout.toString().trim();
+      if (verify.exitCode != 0 || stillMissing.isNotEmpty) {
+        return _PythonPreparation.error(
+          'Python requirements installed, but these modules are still '
+          'unavailable: ${stillMissing.isEmpty ? _processOutput(verify) : stillMissing}.',
+        );
+      }
+
+      return _PythonPreparation(executable, arguments);
+    }
+
+    return _PythonPreparation.error(
+      lastError == null
+          ? 'No Python interpreter could be started.'
+          : 'Could not check Python dependencies: ${lastError.message}',
+    );
+  }
+
+  static String _requiredModuleList() {
+    final modules = [..._requiredModules];
+    if (Platform.isWindows) modules.add('win32evtlog');
+    return '[${modules.map((module) => "'$module'").join(', ')}]';
+  }
+
+  static String _processOutput(ProcessResult result) {
+    final output = [
+      result.stderr.toString().trim(),
+      result.stdout.toString().trim(),
+    ].where((part) => part.isNotEmpty).join('\n');
+    if (output.isEmpty) return 'Process exited with code ${result.exitCode}.';
+    return output.length > 1200
+        ? output.substring(output.length - 1200)
+        : output;
+  }
+
   static Future<File> _resolveScript(String path) async {
     final configuredPath = File(path);
     if (configuredPath.isAbsolute) return configuredPath;
@@ -95,38 +263,6 @@ class BackendService {
     }
 
     return currentDirectoryPath;
-  }
-
-  static Future<Process> _launch(File script, StringBuffer output) async {
-    final launchers = Platform.isWindows
-        ? <(String, List<String>)>[
-            ('python', const []),
-            ('py', const ['-3']),
-          ]
-        : <(String, List<String>)>[('python3', const []), ('python', const [])];
-    ProcessException? lastError;
-
-    for (final (executable, prefixArguments) in launchers) {
-      try {
-        final process = await Process.start(executable, [
-          ...prefixArguments,
-          '-u',
-          script.path,
-        ], workingDirectory: script.parent.path);
-        process.stdout
-            .transform(utf8.decoder)
-            .listen((chunk) => _appendOutput(output, chunk));
-        process.stderr
-            .transform(utf8.decoder)
-            .listen((chunk) => _appendOutput(output, chunk));
-        return process;
-      } on ProcessException catch (error) {
-        lastError = error;
-      }
-    }
-
-    throw lastError ??
-        const ProcessException('python', [], 'No Python launcher available.');
   }
 
   static void _appendOutput(StringBuffer output, String chunk) {

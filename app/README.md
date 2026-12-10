@@ -32,9 +32,10 @@ python main.py
 # server starts on http://127.0.0.1:8000
 ```
 
-Install these packages with the same Python installation the app uses to launch
-`main.py`. If startup reports a missing module, run the install command above
-from the backend directory with that interpreter.
+On first launch, the app checks the selected Python interpreter and automatically
+installs missing packages from `requirements.txt` into that interpreter's
+global environment. Python must already be installed; internet access and
+permission to install packages may be required.
 
 The trained `models/best_model.joblib` artifact is required to start the backend
 and is not included in the repository. Prepare the training data and export the
@@ -88,8 +89,8 @@ FastAPI server for real scans.
 
 ## Main flow
 
-1. **Dashboard** — press **Scan now**. A progress state shows while the backend
-   collects Sysmon + ETW and scores processes.
+1. **Dashboard** — press **Start a scan**. Cancel an active scan from the
+   Dashboard or Results screen.
 2. **Results** — process table (flagged first), sortable columns, search by name or
    PID, "flagged only" filter. Tap a row for **Process detail**.
 3. **Process detail** — anomaly score vs detector threshold, event-type composition
@@ -131,6 +132,8 @@ Dark only. Tokens:
 
 Fonts: Space Grotesk (headings/numbers), Inter (body), monospace (PIDs/symbols).
 Fonts are fetched via `google_fonts` and cached at runtime.
+
+The app sidebar and Windows executable icon use `assets/logo/logo.png`.
 
 ## Project structure
 
