@@ -105,9 +105,23 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     final path = _backendPathCtrl.text.trim().isEmpty
         ? BackendService.defaultMainScriptPath
         : _backendPathCtrl.text.trim();
-    final result = await BackendService.start(path);
+    final result = await BackendService.start(
+      path,
+      onStatus: (message) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(message),
+              duration: const Duration(minutes: 5),
+            ),
+          );
+        }
+      },
+    );
     if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
+      final messenger = ScaffoldMessenger.of(context);
+      messenger.hideCurrentSnackBar();
+      messenger.showSnackBar(
         SnackBar(
           content: Text(result.message),
           backgroundColor: result.started

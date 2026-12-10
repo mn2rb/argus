@@ -8,7 +8,7 @@ import '../models/scan_response.dart';
 import '../models/settings.dart';
 
 /// State of a scan operation.
-enum ScanStatus { idle, running, success, error }
+enum ScanStatus { idle, running, success, error, cancelled }
 
 class ScanState {
   final ScanStatus status;
@@ -46,6 +46,7 @@ class ScanState {
 class ScanNotifier extends StateNotifier<ScanState> {
   final ApiService api;
   Timer? _pollTimer;
+  Completer<void>? _activeScanAbort;
 
   ScanNotifier(this.api) : super(ScanState());
 
@@ -64,17 +65,37 @@ class ScanNotifier extends StateNotifier<ScanState> {
     if (state.status == ScanStatus.running) return;
 
     _pollTimer?.cancel();
+    final abort = Completer<void>();
+    _activeScanAbort = abort;
     state = state.copyWith(status: ScanStatus.running, error: null);
     try {
-      final result = await api.scan();
+      final result = await api.scan(abortTrigger: abort.future);
+      if (!identical(_activeScanAbort, abort)) return;
+      _activeScanAbort = null;
       state = state.copyWith(
         status: ScanStatus.success,
         scan: result,
         backendReachable: true,
       );
+    } on http.RequestAbortedException {
+      if (!identical(_activeScanAbort, abort)) return;
+      _activeScanAbort = null;
+      state = state.copyWith(status: ScanStatus.cancelled, error: null);
     } catch (e) {
+      if (!identical(_activeScanAbort, abort)) return;
+      _activeScanAbort = null;
       state = state.copyWith(status: ScanStatus.error, error: e.toString());
     }
+  }
+
+  bool cancelScan() {
+    final abort = _activeScanAbort;
+    if (abort == null) return false;
+
+    _activeScanAbort = null;
+    if (!abort.isCompleted) abort.complete();
+    state = state.copyWith(status: ScanStatus.cancelled, error: null);
+    return true;
   }
 
   /// Generates a deterministic-but-varied mock scan so the UI works offline.
@@ -89,9 +110,18 @@ class ScanNotifier extends StateNotifier<ScanState> {
       processes.add({
         'pid': 1000 + i * 7,
         'process_name': [
-          'svchost.exe', 'lsass.exe', 'spoolsv.exe', 'explorer.exe',
-          'chrome.exe', 'python.exe', 'dwm.exe', 'services.exe',
-          'searchindexer.exe', 'fontdrvhost.exe', 'conhost.exe', 'taskhostw.exe'
+          'svchost.exe',
+          'lsass.exe',
+          'spoolsv.exe',
+          'explorer.exe',
+          'chrome.exe',
+          'python.exe',
+          'dwm.exe',
+          'services.exe',
+          'searchindexer.exe',
+          'fontdrvhost.exe',
+          'conhost.exe',
+          'taskhostw.exe',
         ][i % 12],
         'process_path': 'C:\\\\Windows\\\\System32\\\\',
         'parent_pid': i == 0 ? null : 500,
@@ -101,18 +131,13 @@ class ScanNotifier extends StateNotifier<ScanState> {
             .toIso8601String(),
         'num_events': 50 + (i * 13),
         'sequence_length': 50 + (i * 13),
-        'anomaly_score': isFlagged
-            ? 0.72 + (i * 0.05)
-            : 0.12 + (i * 0.02),
+        'anomaly_score': isFlagged ? 0.72 + (i * 0.05) : 0.12 + (i * 0.02),
         'prediction': isFlagged ? 1 : 0,
         'verdict': isFlagged ? 'malware' : 'benign',
       });
     }
     final scan = ScanResponse.fromJson({
-      'host': {
-        'hostname': 'DESKTOP-MOCK',
-        'platform': 'Windows-10-10.0.19045',
-      },
+      'host': {'hostname': 'DESKTOP-MOCK', 'platform': 'Windows-10-10.0.19045'},
       'extraction': {
         'sysmon': {
           'source': 'sysmon',
@@ -165,6 +190,7 @@ class ScanNotifier extends StateNotifier<ScanState> {
   @override
   void dispose() {
     _pollTimer?.cancel();
+    cancelScan();
     super.dispose();
   }
 }
@@ -179,8 +205,9 @@ class SettingsNotifier extends StateNotifier<AppSettings> {
 }
 
 // Providers
-final settingsProvider =
-    StateNotifierProvider<SettingsNotifier, AppSettings>((ref) {
+final settingsProvider = StateNotifierProvider<SettingsNotifier, AppSettings>((
+  ref,
+) {
   return SettingsNotifier(AppSettings());
 });
 

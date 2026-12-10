@@ -47,6 +47,13 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen>
     ref.read(scanProvider.notifier).scan(settings);
   }
 
+  void _cancelScan() {
+    if (ref.read(scanProvider.notifier).cancelScan()) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('Scan cancelled.')));
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final scanState = ref.watch(scanProvider);
@@ -254,24 +261,23 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen>
                       const SizedBox(height: 20),
                       SizedBox(
                         height: 44,
-                        child: FilledButton.icon(
-                          onPressed: running ? null : _scan,
-                          icon: running
-                              ? const SizedBox(
-                                  width: 16,
-                                  height: 16,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2,
-                                    color: Color(0xFF1B0A2E),
+                        child: running
+                            ? OutlinedButton.icon(
+                                onPressed: _cancelScan,
+                                icon: const Icon(Icons.close_rounded, size: 18),
+                                label: const Text('Cancel scan'),
+                              )
+                            : FilledButton.icon(
+                                onPressed: _scan,
+                                icon: const Icon(Icons.radar_rounded, size: 18),
+                                label: const Text('Start a scan'),
+                                style: FilledButton.styleFrom(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 18,
                                   ),
-                                )
-                              : const Icon(Icons.radar_rounded, size: 18),
-                          label: Text(running ? 'Scanning…' : 'Start a scan'),
-                          style: FilledButton.styleFrom(
-                            padding: const EdgeInsets.symmetric(horizontal: 18),
-                            backgroundColor: ArgusTheme.accent,
-                          ),
-                        ),
+                                  backgroundColor: ArgusTheme.accent,
+                                ),
+                              ),
                       ),
                     ],
                   ),
