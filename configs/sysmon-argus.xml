@@ -1,0 +1,31 @@
+<!--
+  Minimal Sysmon configuration for Argus captures.
+
+  This configuration deliberately enables the high-volume event classes that
+  Argus maps to its 13 canonical event types. It is intended for controlled
+  capture windows on a test host, not for permanent fleet-wide deployment.
+  Add exclusions for your environment before leaving Sysmon installed.
+
+  Install from an elevated PowerShell prompt:
+    .\Sysmon64.exe -accepteula -i C:\argus\configs\sysmon-argus.xml
+-->
+<Sysmon schemaversion="4.90">
+  <HashAlgorithms>sha256</HashAlgorithms>
+  <CheckRevocation>false</CheckRevocation>
+  <EventFiltering>
+    <ProcessCreate onmatch="exclude" />
+    <FileCreateTime onmatch="exclude" />
+    <NetworkConnect onmatch="exclude" />
+    <ProcessTerminate onmatch="exclude" />
+    <DriverLoad onmatch="exclude" />
+    <ImageLoad onmatch="exclude" />
+    <CreateRemoteThread onmatch="exclude" />
+    <ProcessAccess onmatch="exclude" />
+    <FileCreate onmatch="exclude" />
+    <RegistryEvent onmatch="exclude" />
+    <FileCreateStreamHash onmatch="exclude" />
+    <DnsQuery onmatch="exclude" />
+    <FileDelete onmatch="exclude" />
+    <FileDeleteDetected onmatch="exclude" />
+  </EventFiltering>
+</Sysmon>

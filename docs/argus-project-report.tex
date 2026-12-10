@@ -1467,6 +1467,222 @@ and instrumentation too mismatched, to claim reliable real-world detection.
 \chapter{Application Demonstration}
 \label{ch:demo}
 
+\section{Setting up and running the desktop application}
+\label{sec:setup}
+
+This section is a complete setup path for a user who wants to run the packaged
+desktop client on a clean Windows host. The client is a Flutter desktop
+application; the detector is the Python/FastAPI backend described in the
+previous chapter. The client starts the backend for you and installs missing
+Python packages, but it does not install Python, Sysmon, or the model artifact.
+Those three prerequisites are installed once, then the normal workflow is simply
+to launch the application and press \emph{Start a scan}.
+
+\subsection{Prerequisites}
+
+\begin{table}[H]
+\caption{Workstation prerequisites for the desktop client}
+\label{tab:setup-prereqs}
+\centering\small
+\begin{tabular}{@{}p{0.25\linewidth}p{0.30\linewidth}p{0.37\linewidth}@{}}
+\toprule
+Component & Requirement & Why it is needed \\
+\midrule
+Windows & Windows 10/11, 64-bit & The collector uses Sysmon and Windows ETW. \\
+Privileges & Local Administrator & Sysmon installation and the kernel ETW trace. \\
+Python & Python 3.10+ 64-bit & Runs the FastAPI backend and the detectors. \\
+Sysmon & Sysmon 15 or newer & Supplies process, file, registry, network, DNS,
+and image events. \\
+Repository & \path{argus/} checkout & Backend, app, model, and configuration. \\
+Model & \path{models/best_model.joblib} & Fitted detector loaded at startup. \\
+Network & Internet on first run (optional) & The app can install missing
+Python packages. Preinstall them for offline hosts. \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The desktop app is a separate executable from the Python backend. The backend
+must remain on loopback (\texttt{127.0.0.1:8000}); the app starts it
+automatically and waits for its \texttt{/health} endpoint.
+
+\subsection{Install and configure Sysmon}
+
+Sysmon is the primary event source. Install it once from an elevated PowerShell
+prompt. The repository ships a capture-oriented configuration at
+\path{configs/sysmon-argus.xml}; it enables the event classes that Argus maps to
+its canonical vocabulary.
+
+\begin{verbatim}
+$url = "https://download.sysinternals.com/files/Sysmon.zip"
+Invoke-WebRequest $url -OutFile Sysmon.zip
+Expand-Archive Sysmon.zip -DestinationPath C:\Sysmon
+C:\Sysmon\Sysmon64.exe -accepteula -i C:\argus\configs\sysmon-argus.xml
+Get-Service Sysmon64
+Get-WinEvent -LogName Microsoft-Windows-Sysmon/Operational -MaxEvents 3
+\end{verbatim}
+
+The service should report \texttt{Running}, and the event query should return
+recent records. The supplied configuration enables high-volume classes such as
+\texttt{ImageLoad} and \texttt{FileCreate}; it is intended for controlled
+captures on a test host. Add local exclusions before leaving Sysmon installed
+permanently. To later update the configuration, run
+\texttt{Sysmon64.exe -c} \path{C:\argus\configs\sysmon-argus.xml}. To stop or remove the
+service, use \texttt{Sysmon64.exe -u} from the same elevated prompt.
+
+\subsection{Install Python and pywin32}
+
+Install a 64-bit Python 3.10 or newer build and enable \emph{Add Python to PATH}
+in the installer. Then install the Windows event-log binding used to read the
+Sysmon channel:
+
+\begin{verbatim}
+py -3 --version
+py -3 -m pip install --upgrade pip
+py -3 -m pip install pywin32
+py -3 -c "import win32evtlog; print('win32evtlog OK')"
+\end{verbatim}
+
+The final command must print \texttt{win32evtlog OK}. If it fails, reinstall
+the binding with \texttt{py -3 -m pip install --force-reinstall pywin32}. The
+desktop client can also install \path{requirements.txt} on first launch, and
+that file includes \texttt{pywin32} on Windows, but installing it first lets the
+backend read Sysmon immediately. Python itself is never installed by the app.
+
+\subsection{Get the repository and the model}
+
+Clone the repository to a path without spaces if possible, then install the
+backend dependencies once:
+
+\begin{verbatim}
+git clone https://github.com/mn2rb/argus.git C:\argus
+cd C:\argus
+py -3 -m pip install -r requirements.txt
+\end{verbatim}
+
+The repository includes a reference artifact at
+\path{models/best_model.joblib}. For a model trained on your own data, prepare
+the corpus and run \texttt{python -m scripts.train}; the trainer writes the
+artifact to the same path. The artifact must use the supported format version;
+older artifacts make the backend fail at startup and should be re-exported.
+Dependencies are split by purpose: \path{requirements.txt} is the normal
+backend, \path{requirements-cuda.txt} adds optional PyTorch/CUDA training, and
+\path{requirements-dev.txt} adds the test tools.
+
+\subsection{Launch the desktop application}
+
+For the bundled Windows build, right-click
+\path{bin/argus_app.exe} and choose \emph{Run as administrator}. The elevated
+launch matters because the backend inherits the token and can start the kernel
+ETW trace. Without elevation the scanner falls back to Sysmon and the
+available event-log channels.
+
+On first launch the client performs the following sequence:
+
+\begin{enumerate}
+  \item It checks the selected Python interpreter for the backend modules
+        (\texttt{fastapi}, \texttt{uvicorn}, \texttt{numpy},
+        \texttt{scikit-learn}, \texttt{joblib}, and on Windows
+        \texttt{win32evtlog}).
+  \item If modules are missing, it runs
+        \texttt{pip install -r requirements.txt} in that interpreter and
+        reports the result. This is why the first launch can take several
+        minutes and why an offline host should preinstall the requirements.
+  \item It starts \path{main.py} with the repository root as the working
+        directory, so \path{models/best_model.joblib} and \path{.env} resolve
+        correctly.
+  \item It polls \texttt{/health} until the model is loaded, then triggers the
+        first scan automatically.
+\end{enumerate}
+
+If \path{main.py} is not found, open \emph{Settings} $\rightarrow$ \emph{Backend
+script path}, enter \path{C:\argus\main.py}, and press \emph{Start backend}. The
+same panel shows the startup error if the backend exits. To build the client
+from source, run:
+
+\begin{verbatim}
+cd C:\argus\app
+flutter pub get
+flutter build windows
+\end{verbatim}
+
+The executable is written under
+\path{app/build/windows/x64/Runner/Release/argus_app.exe}. The Flutter SDK is
+only needed to build the client; end users can run the packaged executable.
+
+\subsection{Using the application}
+
+\begin{enumerate}
+  \item \textbf{Dashboard.} Press \emph{Start a scan}, or wait for the automatic
+        first scan. A normal scan collects recent Sysmon records and a two-second
+        kernel ETW window, groups the events by process lifetime, and scores
+        every trace with the loaded artifact.
+  \item \textbf{Results.} Flagged processes are shown first; the table can be
+        searched by name or PID and filtered to flagged rows only. A flagged
+        row is an anomaly verdict, not proof of malware.
+  \item \textbf{Process detail.} Click a row to see the score against the
+        detector threshold, the event-type composition, the first events of the
+        trace, and the parent/child metadata.
+  \item \textbf{History.} Completed scans are stored locally and can be reopened
+        from the History screen.
+  \item \textbf{Export.} Use \emph{Export} on the Results screen to write a
+        paginated PDF or a CSV file. The configured report folder is used, and
+        the file dialog can override it for one export.
+  \item \textbf{Settings.} Adjust the backend URL, \texttt{max\_events},
+        \texttt{min\_events}, \texttt{max\_events\_per\_process}, the ETW capture
+        duration, the report folder, and the auto-scan interval. An auto-scan
+        interval of \texttt{0} disables scheduled scans. \emph{Mock mode} returns
+        synthetic data without a backend for UI demonstration.
+\end{enumerate}
+
+For a busy host, increase \texttt{max\_events}; for a scan that shows too few
+traces, lower \texttt{min\_events} or perform a normal workload during the
+capture. The backend serializes scans: if a second scan is requested while one
+is running, the API returns HTTP 409 and the client displays the error.
+
+\subsection{Troubleshooting}
+
+\begin{table}[H]
+\caption{Common first-run problems}
+\label{tab:setup-troubleshooting}
+\centering\small
+\begin{tabular}{@{}p{0.31\linewidth}p{0.27\linewidth}p{0.34\linewidth}@{}}
+\toprule
+Symptom & Likely cause & Fix \\
+\midrule
+Sysmon status is \texttt{unavailable} & Sysmon is not installed or the
+service is stopped & Install Sysmon as above; run
+\texttt{Get-Service Sysmon64}. \\
+\texttt{No module named win32evtlog} & pywin32 is missing from the selected
+interpreter & \texttt{py -3 -m pip install pywin32}. \\
+\texttt{logman start failed} & The backend is not elevated, or kernel ETW is
+blocked by policy & Run the app as Administrator; otherwise use Sysmon-only
+collection. \\
+Backend did not become ready & Wrong \path{main.py} path, Python not on
+\texttt{PATH}, missing model, or port 8000 busy & Set the path in Settings,
+run \texttt{python main.py} directly, export the model, or stop the service
+using port 8000. \\
+Model format is older or unsupported & Artifact predates the current format
+& Run \texttt{python -m scripts.train} to re-export. \\
+No processes scored & Too few recent events, or \texttt{min\_events} is too
+high & Generate activity, increase \texttt{max\_events}, or lower
+\texttt{min\_events}. \\
+HTTP 409 on a scan & Another scan is still running & Wait for the active scan
+to finish and retry. \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Operating and security notes}
+
+The API binds to \texttt{127.0.0.1} and has no authentication; do not expose port
+8000 to a network or enable remote access without adding access controls. The
+scanner loads a joblib artifact, which can execute code during deserialization:
+only load an artifact produced by a trusted training run. Kernel ETW needs
+Administrator privileges, while Sysmon-only collection can run with the
+privileges required to read the event channel. Finally, every verdict is a
+deviation score from a learned benign model, not forensic confirmation; use it
+to prioritize triage and correlate with other host evidence.
+
 \section{Startup and model loading}
 The service starts from the repository root with \texttt{python main.py},
 which runs the FastAPI application with Uvicorn on \texttt{127.0.0.1:8000}. The
@@ -1479,7 +1695,8 @@ older artifacts fail with an explanatory message.
 
 \section{Scanning workflow}
 On a request the service collects recent Sysmon records and a short kernel ETW
-capture (two seconds by default, attempting the network provider), normalizes
+capture (two seconds by default, attempting the process, network, file, and
+registry providers), normalizes
 them, tracks lifetimes, groups traces under the requested limits, encodes each
 trace with the loaded representation, scores it, and reattaches process
 metadata. No parameter or threshold changes during the request. Collector
