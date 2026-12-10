@@ -7,13 +7,16 @@
 \usepackage{xcolor}
 \usepackage{tikz}
 \usetikzlibrary{arrows.meta,positioning,fit,calc}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.18}
 \usepackage{cite}
 \usepackage[hidelinks]{hyperref}
 \urlstyle{same}
 \hypersetup{pdftitle={Process-Level Behavioral Anomaly Detection in Windows Environments Using Event Telemetry},pdfauthor={Argus Project}}
 
 \title{Process-Level Behavioral Anomaly Detection in Windows Environments Using Event Telemetry}
-\author{\IEEEauthorblockN{Argus Project}}
+\author{\IEEEauthorblockN{Argus Project}\\
+\IEEEauthorblockA{\url{https://github.com/mn2rb/argus}}}
 
 \begin{document}
 \maketitle
@@ -528,12 +531,227 @@ where \(\theta=(\boldsymbol{\pi},A,B)\) and the sum ranges over all latent paths
 
 Baum--Welch fitting uses scaled forward--backward recursions to compute posterior expected initial, transition, and emission counts on benign traces~\cite{rabiner}. For example, the unnormalized forward update is \(u_t(j)=B_{jx_t}\sum_i\alpha_{t-1}(i)A_{ij}\), initialized with \(u_1(j)=\pi_jB_{jx_1}\). The update is divided by \(c_t=\sum_j u_t(j)\) to obtain \(\alpha_t(j)\). The sum \(\sum_{t=1}^L\log c_t\) yields the sequence log likelihood. The backward pass incorporates the suffix of each trace into the posterior counts. At each epoch the implementation normalizes the smoothed counts into distributions. The candidates use 2, 4, and 6 states, with 50 epochs per candidate, initialization seed 42, and a smoothing pseudocount of 0.001. The reported run selects four states by the lowest mean anomaly score on the benign calibration partition.
 
+\begin{figure}[!t]
+\centering
+\begin{tikzpicture}
+\begin{axis}[
+  width=\columnwidth,
+  height=4.3cm,
+  xlabel={Baum--Welch epoch},
+  ylabel={Mean log-likelihood per event},
+  xmin=1, xmax=50, ymin=-3.0, ymax=-0.5,
+  xtick={1,10,20,30,40,50},
+  ytick={-3,-2.5,-2,-1.5,-1,-0.5},
+  tick label style={font=\scriptsize},
+  label style={font=\scriptsize},
+  grid=major,
+  grid style={draw=black!10},
+  legend style={font=\scriptsize, draw=none, fill=none, legend columns=3,
+                at={(0.5,-0.34)}, anchor=north},
+]
+\addplot[blue!70!black, thick] coordinates {(1,-2.4576) (2,-0.9396) (3,-0.9302) (4,-0.9258) (5,-0.9223) (6,-0.9212) (7,-0.9205) (8,-0.9202) (9,-0.9200) (10,-0.9198) (11,-0.9198) (12,-0.9197) (13,-0.9197) (14,-0.9196) (15,-0.9196) (16,-0.9196) (17,-0.9196) (18,-0.9196) (19,-0.9196) (20,-0.9196) (21,-0.9196) (22,-0.9196) (23,-0.9196) (24,-0.9196) (25,-0.9196) (26,-0.9196) (27,-0.9196) (28,-0.9196) (29,-0.9196) (30,-0.9196) (31,-0.9196) (32,-0.9196) (33,-0.9196) (34,-0.9196) (35,-0.9196) (36,-0.9196) (37,-0.9196) (38,-0.9196) (39,-0.9196) (40,-0.9196) (41,-0.9196) (42,-0.9196) (43,-0.9196) (44,-0.9196) (45,-0.9196) (46,-0.9196) (47,-0.9196) (48,-0.9196) (49,-0.9196) (50,-0.9196)};
+\addlegendentry{$K=2$}
+\addplot[orange!80!black, thick] coordinates {(1,-2.9239) (2,-1.1984) (3,-1.1928) (4,-1.1866) (5,-1.1761) (6,-1.1563) (7,-1.1185) (8,-1.0497) (9,-0.9672) (10,-0.9296) (11,-0.9185) (12,-0.9116) (13,-0.9044) (14,-0.8965) (15,-0.8893) (16,-0.8829) (17,-0.8770) (18,-0.8720) (19,-0.8683) (20,-0.8657) (21,-0.8639) (22,-0.8618) (23,-0.8579) (24,-0.8492) (25,-0.8343) (26,-0.8180) (27,-0.8079) (28,-0.8042) (29,-0.8026) (30,-0.8017) (31,-0.8010) (32,-0.8004) (33,-0.7999) (34,-0.7994) (35,-0.7989) (36,-0.7985) (37,-0.7982) (38,-0.7980) (39,-0.7979) (40,-0.7979) (41,-0.7979) (42,-0.7978) (43,-0.7978) (44,-0.7978) (45,-0.7978) (46,-0.7978) (47,-0.7978) (48,-0.7978) (49,-0.7978) (50,-0.7978)};
+\addlegendentry{$K=4$}
+\addplot[green!50!black, thick] coordinates {(1,-2.8773) (2,-1.1476) (3,-1.0437) (4,-0.9686) (5,-0.9176) (6,-0.8822) (7,-0.8771) (8,-0.8743) (9,-0.8716) (10,-0.8687) (11,-0.8657) (12,-0.8625) (13,-0.8594) (14,-0.8563) (15,-0.8537) (16,-0.8515) (17,-0.8497) (18,-0.8484) (19,-0.8473) (20,-0.8463) (21,-0.8454) (22,-0.8444) (23,-0.8430) (24,-0.8406) (25,-0.8320) (26,-0.8240) (27,-0.8184) (28,-0.8122) (29,-0.8055) (30,-0.7995) (31,-0.7954) (32,-0.7924) (33,-0.7898) (34,-0.7864) (35,-0.7838) (36,-0.7829) (37,-0.7820) (38,-0.7809) (39,-0.7799) (40,-0.7789) (41,-0.7781) (42,-0.7774) (43,-0.7768) (44,-0.7762) (45,-0.7757) (46,-0.7751) (47,-0.7745) (48,-0.7738) (49,-0.7731) (50,-0.7724)};
+\addlegendentry{$K=6$}
+\addplot[red!70!black, thick] coordinates {(1,-2.5493) (2,-1.1620) (3,-1.0810) (4,-0.9803) (5,-0.9265) (6,-0.8953) (7,-0.8668) (8,-0.8435) (9,-0.8270) (10,-0.8139) (11,-0.7989) (12,-0.7809) (13,-0.7676) (14,-0.7571) (15,-0.7518) (16,-0.7457) (17,-0.7356) (18,-0.7215) (19,-0.7110) (20,-0.7052) (21,-0.7008) (22,-0.6968) (23,-0.6934) (24,-0.6889) (25,-0.6841) (26,-0.6822) (27,-0.6815) (28,-0.6809) (29,-0.6805) (30,-0.6800) (31,-0.6796) (32,-0.6792) (33,-0.6788) (34,-0.6784) (35,-0.6780) (36,-0.6776) (37,-0.6771) (38,-0.6766) (39,-0.6761) (40,-0.6755) (41,-0.6749) (42,-0.6742) (43,-0.6735) (44,-0.6727) (45,-0.6719) (46,-0.6710) (47,-0.6700) (48,-0.6689) (49,-0.6677) (50,-0.6664)};
+\addlegendentry{$K=8$}
+\addplot[purple!70!black, thick] coordinates {(1,-2.2416) (2,-1.1123) (3,-0.9795) (4,-0.8348) (5,-0.7689) (6,-0.7435) (7,-0.7338) (8,-0.7301) (9,-0.7274) (10,-0.7252) (11,-0.7236) (12,-0.7222) (13,-0.7208) (14,-0.7195) (15,-0.7184) (16,-0.7173) (17,-0.7161) (18,-0.7149) (19,-0.7136) (20,-0.7123) (21,-0.7111) (22,-0.7103) (23,-0.7097) (24,-0.7090) (25,-0.7082) (26,-0.7072) (27,-0.7057) (28,-0.7036) (29,-0.7007) (30,-0.6970) (31,-0.6929) (32,-0.6885) (33,-0.6839) (34,-0.6792) (35,-0.6753) (36,-0.6725) (37,-0.6707) (38,-0.6694) (39,-0.6685) (40,-0.6678) (41,-0.6670) (42,-0.6663) (43,-0.6656) (44,-0.6649) (45,-0.6640) (46,-0.6631) (47,-0.6620) (48,-0.6608) (49,-0.6594) (50,-0.6577)};
+\addlegendentry{$K=10$}
+\addplot[teal!80!black, thick] coordinates {(1,-2.5676) (2,-1.1442) (3,-1.0924) (4,-0.9788) (5,-0.8490) (6,-0.7896) (7,-0.7652) (8,-0.7504) (9,-0.7383) (10,-0.7220) (11,-0.6944) (12,-0.6826) (13,-0.6767) (14,-0.6726) (15,-0.6695) (16,-0.6659) (17,-0.6613) (18,-0.6552) (19,-0.6517) (20,-0.6495) (21,-0.6473) (22,-0.6449) (23,-0.6424) (24,-0.6396) (25,-0.6365) (26,-0.6331) (27,-0.6298) (28,-0.6268) (29,-0.6246) (30,-0.6231) (31,-0.6219) (32,-0.6208) (33,-0.6201) (34,-0.6195) (35,-0.6189) (36,-0.6184) (37,-0.6177) (38,-0.6171) (39,-0.6164) (40,-0.6157) (41,-0.6149) (42,-0.6140) (43,-0.6130) (44,-0.6121) (45,-0.6115) (46,-0.6110) (47,-0.6107) (48,-0.6104) (49,-0.6101) (50,-0.6097)};
+\addlegendentry{$K=12$}
+\end{axis}
+\end{tikzpicture}
+\caption{Baum--Welch convergence recorded during the hidden-state sweep of
+Section~\ref{sec:state-sweep}. Each curve is the mean log likelihood per
+event on the benign fit partition (303 traces, 42,519 events) after each
+epoch. A larger state count reaches a higher fit likelihood, while the
+calibration loss in Table~\ref{tab:state-sweep} selects the operating model.}
+\label{fig:hmm-convergence}
+\end{figure}
+
 The detector scores a trace with its length-normalized negative log likelihood,
 \begin{equation}
  s_{\mathrm{HMM}}(x)=-\frac{\log P(x\mid\hat\theta)}{L}.
  \label{eq:meth:hmmscore}
 \end{equation}
 The denominator is the length after categorical encoding and repeat limiting. Larger values indicate lower average likelihood under the learned benign model. An unusual local subsequence can contribute little to the average when surrounded by many familiar events. The earlier threshold rule used the 95th percentile of benign calibration scores. The current default scores labeled benign and malware-derived calibration traces with \(\hat\theta\) already fitted. It chooses a threshold \(\tau\) that maximizes \(\tfrac12(\mathrm{TPR}(\tau)+\mathrm{TNR}(\tau))\), where TPR is recall and TNR is the fraction of benign traces unflagged. Both use calibration data, and a trace is flagged when \(s_{\mathrm{HMM}}>\tau\). A tie favors the higher cutoff. Malware calibration labels affect this decision rule. The estimator's initial, transition, and emission probabilities are fitted exclusively to the benign fit partition.
+
+\begin{figure*}[!t]
+\centering
+\begin{tikzpicture}
+\begin{axis}[width=4.7cm,height=4.2cm,title={(a) parameter displacement},
+  xlabel={epoch},ylabel={$\|\theta_t-\theta_0\|_F$},
+  xmin=1,xmax=12,ymin=0,ymax=1.75,xtick={1,4,8,12},ytick={0,0.5,1,1.5},
+  tick label style={font=\scriptsize},label style={font=\scriptsize},
+  title style={font=\scriptsize},grid=major,grid style={draw=black!10},
+  legend style={font=\scriptsize,draw=none,fill=none,at={(0.97,0.03)},anchor=south east}]
+\addplot[blue!70!black,thick] coordinates {(1,1.266) (2,1.271) (3,1.277) (4,1.291) (5,1.327) (6,1.401) (7,1.478) (8,1.513) (9,1.518) (10,1.517) (11,1.514) (12,1.510)};
+\addlegendentry{$B$}
+\addplot[orange!80!black,thick] coordinates {(1,0.455) (2,0.443) (3,0.434) (4,0.427) (5,0.439) (6,0.563) (7,0.801) (8,0.932) (9,0.967) (10,0.985) (11,1.004) (12,1.023)};
+\addlegendentry{$A$}
+\end{axis}
+\end{tikzpicture}
+\hfill
+\begin{tikzpicture}
+\begin{axis}[width=4.7cm,height=4.2cm,title={(b) self-transition},
+  xlabel={epoch},ylabel={$A_{ii}$},
+  xmin=1,xmax=12,ymin=0,ymax=0.85,xtick={1,4,8,12},
+  tick label style={font=\scriptsize},label style={font=\scriptsize},
+  title style={font=\scriptsize},grid=major,grid style={draw=black!10},
+  legend style={font=\scriptsize,draw=none,fill=none,legend columns=2,
+    at={(0.5,-0.33)},anchor=north}]
+\addplot[blue!70!black, thick] coordinates {(1,0.022) (2,0.023) (3,0.024) (4,0.026) (5,0.027) (6,0.029) (7,0.030) (8,0.031) (9,0.033) (10,0.036) (11,0.038) (12,0.040)};
+\addlegendentry{$S_1$}
+\addplot[orange!80!black, thick] coordinates {(1,0.356) (2,0.371) (3,0.393) (4,0.431) (5,0.499) (6,0.592) (7,0.663) (8,0.689) (9,0.695) (10,0.700) (11,0.707) (12,0.714)};
+\addlegendentry{$S_2$}
+\addplot[green!50!black, thick] coordinates {(1,0.195) (2,0.224) (3,0.255) (4,0.296) (5,0.372) (6,0.509) (7,0.642) (8,0.701) (9,0.722) (10,0.736) (11,0.747) (12,0.757)};
+\addlegendentry{$S_3$}
+\addplot[red!70!black, thick] coordinates {(1,0.437) (2,0.454) (3,0.468) (4,0.480) (5,0.491) (6,0.503) (7,0.517) (8,0.532) (9,0.551) (10,0.572) (11,0.595) (12,0.621)};
+\addlegendentry{$S_4$}
+\end{axis}
+\end{tikzpicture}
+\hfill
+\begin{tikzpicture}[x=0.5cm,y=0.5cm]
+\pgfmathsetmacro{\shadeval}{0.3}
+\fill[blue!\shadeval] (0.5,-0.5) rectangle (1.5,-1.5);
+\pgfmathsetmacro{\shadeval}{6.4}
+\fill[blue!\shadeval] (1.5,-0.5) rectangle (2.5,-1.5);
+\pgfmathsetmacro{\shadeval}{58.8}
+\fill[blue!\shadeval] (2.5,-0.5) rectangle (3.5,-1.5);
+\node[font=\tiny,text=white] at (3,-1) {0.59};
+\pgfmathsetmacro{\shadeval}{13.8}
+\fill[blue!\shadeval] (3.5,-0.5) rectangle (4.5,-1.5);
+\pgfmathsetmacro{\shadeval}{12.8}
+\fill[blue!\shadeval] (4.5,-0.5) rectangle (5.5,-1.5);
+\pgfmathsetmacro{\shadeval}{1.0}
+\fill[blue!\shadeval] (5.5,-0.5) rectangle (6.5,-1.5);
+\pgfmathsetmacro{\shadeval}{4.0}
+\fill[blue!\shadeval] (6.5,-0.5) rectangle (7.5,-1.5);
+\pgfmathsetmacro{\shadeval}{0.0}
+\fill[blue!\shadeval] (7.5,-0.5) rectangle (8.5,-1.5);
+\pgfmathsetmacro{\shadeval}{2.8}
+\fill[blue!\shadeval] (8.5,-0.5) rectangle (9.5,-1.5);
+\pgfmathsetmacro{\shadeval}{0.0}
+\fill[blue!\shadeval] (9.5,-0.5) rectangle (10.5,-1.5);
+\pgfmathsetmacro{\shadeval}{0.0}
+\fill[blue!\shadeval] (10.5,-0.5) rectangle (11.5,-1.5);
+\pgfmathsetmacro{\shadeval}{0.0}
+\fill[blue!\shadeval] (11.5,-0.5) rectangle (12.5,-1.5);
+\pgfmathsetmacro{\shadeval}{0.2}
+\fill[blue!\shadeval] (12.5,-0.5) rectangle (13.5,-1.5);
+\pgfmathsetmacro{\shadeval}{0.7}
+\fill[blue!\shadeval] (0.5,-1.5) rectangle (1.5,-2.5);
+\pgfmathsetmacro{\shadeval}{5.4}
+\fill[blue!\shadeval] (1.5,-1.5) rectangle (2.5,-2.5);
+\pgfmathsetmacro{\shadeval}{0.3}
+\fill[blue!\shadeval] (2.5,-1.5) rectangle (3.5,-2.5);
+\pgfmathsetmacro{\shadeval}{0.0}
+\fill[blue!\shadeval] (3.5,-1.5) rectangle (4.5,-2.5);
+\pgfmathsetmacro{\shadeval}{0.0}
+\fill[blue!\shadeval] (4.5,-1.5) rectangle (5.5,-2.5);
+\pgfmathsetmacro{\shadeval}{0.0}
+\fill[blue!\shadeval] (5.5,-1.5) rectangle (6.5,-2.5);
+\pgfmathsetmacro{\shadeval}{82.7}
+\fill[blue!\shadeval] (6.5,-1.5) rectangle (7.5,-2.5);
+\node[font=\tiny,text=white] at (7,-2) {0.83};
+\pgfmathsetmacro{\shadeval}{10.6}
+\fill[blue!\shadeval] (7.5,-1.5) rectangle (8.5,-2.5);
+\pgfmathsetmacro{\shadeval}{0.0}
+\fill[blue!\shadeval] (8.5,-1.5) rectangle (9.5,-2.5);
+\pgfmathsetmacro{\shadeval}{0.0}
+\fill[blue!\shadeval] (9.5,-1.5) rectangle (10.5,-2.5);
+\pgfmathsetmacro{\shadeval}{0.0}
+\fill[blue!\shadeval] (10.5,-1.5) rectangle (11.5,-2.5);
+\pgfmathsetmacro{\shadeval}{0.0}
+\fill[blue!\shadeval] (11.5,-1.5) rectangle (12.5,-2.5);
+\pgfmathsetmacro{\shadeval}{0.3}
+\fill[blue!\shadeval] (12.5,-1.5) rectangle (13.5,-2.5);
+\pgfmathsetmacro{\shadeval}{0.0}
+\fill[blue!\shadeval] (0.5,-2.5) rectangle (1.5,-3.5);
+\pgfmathsetmacro{\shadeval}{0.8}
+\fill[blue!\shadeval] (1.5,-2.5) rectangle (2.5,-3.5);
+\pgfmathsetmacro{\shadeval}{59.9}
+\fill[blue!\shadeval] (2.5,-2.5) rectangle (3.5,-3.5);
+\node[font=\tiny,text=white] at (3,-3) {0.60};
+\pgfmathsetmacro{\shadeval}{17.7}
+\fill[blue!\shadeval] (3.5,-2.5) rectangle (4.5,-3.5);
+\pgfmathsetmacro{\shadeval}{16.8}
+\fill[blue!\shadeval] (4.5,-2.5) rectangle (5.5,-3.5);
+\pgfmathsetmacro{\shadeval}{0.1}
+\fill[blue!\shadeval] (5.5,-2.5) rectangle (6.5,-3.5);
+\pgfmathsetmacro{\shadeval}{0.2}
+\fill[blue!\shadeval] (6.5,-2.5) rectangle (7.5,-3.5);
+\pgfmathsetmacro{\shadeval}{0.2}
+\fill[blue!\shadeval] (7.5,-2.5) rectangle (8.5,-3.5);
+\pgfmathsetmacro{\shadeval}{4.2}
+\fill[blue!\shadeval] (8.5,-2.5) rectangle (9.5,-3.5);
+\pgfmathsetmacro{\shadeval}{0.0}
+\fill[blue!\shadeval] (9.5,-2.5) rectangle (10.5,-3.5);
+\pgfmathsetmacro{\shadeval}{0.0}
+\fill[blue!\shadeval] (10.5,-2.5) rectangle (11.5,-3.5);
+\pgfmathsetmacro{\shadeval}{0.0}
+\fill[blue!\shadeval] (11.5,-2.5) rectangle (12.5,-3.5);
+\pgfmathsetmacro{\shadeval}{0.0}
+\fill[blue!\shadeval] (12.5,-2.5) rectangle (13.5,-3.5);
+\pgfmathsetmacro{\shadeval}{0.0}
+\fill[blue!\shadeval] (0.5,-3.5) rectangle (1.5,-4.5);
+\pgfmathsetmacro{\shadeval}{0.3}
+\fill[blue!\shadeval] (1.5,-3.5) rectangle (2.5,-4.5);
+\pgfmathsetmacro{\shadeval}{7.4}
+\fill[blue!\shadeval] (2.5,-3.5) rectangle (3.5,-4.5);
+\pgfmathsetmacro{\shadeval}{0.0}
+\fill[blue!\shadeval] (3.5,-3.5) rectangle (4.5,-4.5);
+\pgfmathsetmacro{\shadeval}{0.1}
+\fill[blue!\shadeval] (4.5,-3.5) rectangle (5.5,-4.5);
+\pgfmathsetmacro{\shadeval}{0.0}
+\fill[blue!\shadeval] (5.5,-3.5) rectangle (6.5,-4.5);
+\pgfmathsetmacro{\shadeval}{91.5}
+\fill[blue!\shadeval] (6.5,-3.5) rectangle (7.5,-4.5);
+\node[font=\tiny,text=white] at (7,-4) {0.92};
+\pgfmathsetmacro{\shadeval}{0.5}
+\fill[blue!\shadeval] (7.5,-3.5) rectangle (8.5,-4.5);
+\pgfmathsetmacro{\shadeval}{0.1}
+\fill[blue!\shadeval] (8.5,-3.5) rectangle (9.5,-4.5);
+\pgfmathsetmacro{\shadeval}{0.0}
+\fill[blue!\shadeval] (9.5,-3.5) rectangle (10.5,-4.5);
+\pgfmathsetmacro{\shadeval}{0.0}
+\fill[blue!\shadeval] (10.5,-3.5) rectangle (11.5,-4.5);
+\pgfmathsetmacro{\shadeval}{0.0}
+\fill[blue!\shadeval] (11.5,-3.5) rectangle (12.5,-4.5);
+\pgfmathsetmacro{\shadeval}{0.1}
+\fill[blue!\shadeval] (12.5,-3.5) rectangle (13.5,-4.5);
+\node[font=\scriptsize,anchor=east] at (0.35,-1) {$S_1$};
+\node[font=\scriptsize,anchor=east] at (0.35,-2) {$S_2$};
+\node[font=\scriptsize,anchor=east] at (0.35,-3) {$S_3$};
+\node[font=\scriptsize,anchor=east] at (0.35,-4) {$S_4$};
+\node[rotate=90,anchor=west,font=\tiny] at (1,-4.55) {PC};
+\node[rotate=90,anchor=west,font=\tiny] at (2,-4.55) {IL};
+\node[rotate=90,anchor=west,font=\tiny] at (3,-4.55) {FC};
+\node[rotate=90,anchor=west,font=\tiny] at (4,-4.55) {FR};
+\node[rotate=90,anchor=west,font=\tiny] at (5,-4.55) {FW};
+\node[rotate=90,anchor=west,font=\tiny] at (6,-4.55) {FD};
+\node[rotate=90,anchor=west,font=\tiny] at (7,-4.55) {RR};
+\node[rotate=90,anchor=west,font=\tiny] at (8,-4.55) {RW};
+\node[rotate=90,anchor=west,font=\tiny] at (9,-4.55) {NC};
+\node[rotate=90,anchor=west,font=\tiny] at (10,-4.55) {DQ};
+\node[rotate=90,anchor=west,font=\tiny] at (11,-4.55) {PA};
+\node[rotate=90,anchor=west,font=\tiny] at (12,-4.55) {RT};
+\node[rotate=90,anchor=west,font=\tiny] at (13,-4.55) {PT};
+\draw[black!25] (0.5,-0.5) rectangle (13.5,-4.5);
+\node[font=\scriptsize] at (7,0.15) {(c) emission};
+\end{tikzpicture}
+\caption{How the HMM weights move during fitting. The run is illustrative rather
+than the reported benchmark: $K=4$, 12 Baum--Welch epochs, on 400 benign fit
+traces (50,606 events) from the current corpus. (a) Frobenius distance of the
+transition $A$ and emission $B$ matrices from their seeded initial values.
+(b) Self-transition probability of each hidden state. (c) Final emission
+distribution per state; darker cells are more probable and the column codes are
+PC, IL, FC, FR, FW, FD, RR, RW, NC, DQ, PA, RT, PT. The states specialize on a few symbols, with
+\texttt{RegistryRead} and \texttt{FileCreate} dominating, consistent with the registry-heavy benign capture.}
+\label{fig:hmm-weights}
+\end{figure*}
 
 \subsection{DBSCAN with Fixed Benign Core Neighborhoods}
 \label{sec:meth:dbscan}
@@ -585,6 +803,116 @@ It flags scores greater than \(\epsilon\). When the fitted reference has no core
 \caption{Illustrative two-dimensional projection of the DBSCAN rule. A new feature vector is scored against the nearest fitted benign core. Coordinates and distances are schematic.}
 \label{fig:meth:dbscan}
 \end{figure}
+
+\begin{figure*}[!t]
+\centering
+\begin{tikzpicture}
+\begin{axis}[width=4.6cm,height=3.9cm,title={(a) clusters},
+  xlabel={$\epsilon$},ylabel={clusters},
+  xmin=2,xmax=6,ymin=0,ymax=90,xtick={2,3,4,5,6},
+  tick label style={font=\scriptsize},label style={font=\scriptsize},
+  title style={font=\scriptsize},grid=major,grid style={draw=black!10}]
+\addplot[blue!70!black,thick] coordinates {(2.0,78.000) (2.25,69.000) (2.5,61.000) (2.75,54.000) (3.0,52.000) (3.25,50.000) (3.5,49.000) (3.75,45.000) (4.0,34.000) (4.25,31.000) (4.5,27.000) (4.75,28.000) (5.0,23.000) (5.25,18.000) (5.5,16.000) (5.75,15.000) (6.0,12.000)};
+\draw[dashed,red!70!black] (axis cs:3.5,0) -- (axis cs:3.5,90);
+\end{axis}
+\end{tikzpicture}
+\hfill
+\begin{tikzpicture}
+\begin{axis}[width=4.6cm,height=3.9cm,title={(b) noise traces},
+  xlabel={$\epsilon$},ylabel={noise traces},
+  xmin=2,xmax=6,ymin=0,ymax=420,xtick={2,3,4,5,6},
+  tick label style={font=\scriptsize},label style={font=\scriptsize},
+  title style={font=\scriptsize},grid=major,grid style={draw=black!10}]
+\addplot[red!70!black,thick] coordinates {(2.0,381.000) (2.25,350.000) (2.5,309.000) (2.75,274.000) (3.0,242.000) (3.25,228.000) (3.5,201.000) (3.75,181.000) (4.0,163.000) (4.25,153.000) (4.5,149.000) (4.75,138.000) (5.0,135.000) (5.25,124.000) (5.5,116.000) (5.75,107.000) (6.0,105.000)};
+\draw[dashed,red!70!black] (axis cs:3.5,0) -- (axis cs:3.5,420);
+\end{axis}
+\end{tikzpicture}
+\hfill
+\begin{tikzpicture}[x=1cm,y=1cm]
+\fill[orange!65] (0,-0.55) rectangle (6.148,-0.17);
+\node[anchor=east,font=\tiny] at (-0.05,-0.36) {FD$\to$FD};
+\node[anchor=west,font=\tiny] at (6.208,-0.36) {6.47};
+\fill[orange!65] (0,-1.10) rectangle (4.663,-0.72);
+\node[anchor=east,font=\tiny] at (-0.05,-0.91) {NC$\to$FW};
+\node[anchor=west,font=\tiny] at (4.723,-0.91) {4.91};
+\fill[orange!65] (0,-1.65) rectangle (4.167,-1.27);
+\node[anchor=east,font=\tiny] at (-0.05,-1.46) {FW$\to$NC};
+\node[anchor=west,font=\tiny] at (4.227,-1.46) {4.39};
+\fill[orange!65] (0,-2.20) rectangle (4.154,-1.82);
+\node[anchor=east,font=\tiny] at (-0.05,-2.01) {NC$\to$RR};
+\node[anchor=west,font=\tiny] at (4.214,-2.01) {4.37};
+\fill[orange!65] (0,-2.75) rectangle (4.120,-2.37);
+\node[anchor=east,font=\tiny] at (-0.05,-2.56) {RR$\to$NC};
+\node[anchor=west,font=\tiny] at (4.180,-2.56) {4.34};
+\fill[orange!65] (0,-3.30) rectangle (3.878,-2.92);
+\node[anchor=east,font=\tiny] at (-0.05,-3.11) {FR$\to$RR};
+\node[anchor=west,font=\tiny] at (3.938,-3.11) {4.08};
+\fill[orange!65] (0,-3.85) rectangle (3.836,-3.47);
+\node[anchor=east,font=\tiny] at (-0.05,-3.66) {RR$\to$FW};
+\node[anchor=west,font=\tiny] at (3.896,-3.66) {4.04};
+\fill[orange!65] (0,-4.40) rectangle (3.718,-4.02);
+\node[anchor=east,font=\tiny] at (-0.05,-4.21) {FW$\to$FC};
+\node[anchor=west,font=\tiny] at (3.778,-4.21) {3.91};
+\fill[orange!65] (0,-4.95) rectangle (3.715,-4.57);
+\node[anchor=east,font=\tiny] at (-0.05,-4.76) {FW$\to$RR};
+\node[anchor=west,font=\tiny] at (3.775,-4.76) {3.91};
+\fill[orange!65] (0,-5.50) rectangle (3.657,-5.12);
+\node[anchor=east,font=\tiny] at (-0.05,-5.31) {FW$\to$FR};
+\node[anchor=west,font=\tiny] at (3.717,-5.31) {3.85};
+\draw[-{Stealth[length=1.5mm]}] (0,-6.2) -- (6.8,-6.2) node[right,font=\tiny]{IDF weight};
+\end{tikzpicture}
+\caption{DBSCAN has no iterative weights, so the figure shows its data-dependent
+behavior. (a)--(b) Sensitivity of the density solution to $\epsilon$ on the current
+benign reference pool (10,466 traces, $\texttt{min\_samples}=3$);
+the dashed line marks the reported $\epsilon=3.5$. (c) The ten largest TF-IDF
+weights learned for adjacent event pairs. The fitted vocabulary, scaler
+statistics, and core set are fixed after this single pass, whereas the HMM above
+keeps updating its parameters each epoch.}
+\label{fig:dbscan-weights}
+\end{figure*}
+
+\begin{figure*}[!t]
+\centering
+\begin{tikzpicture}[font=\scriptsize,
+  box/.style={draw, rounded corners=3pt, align=left, text width=7.55cm,
+              inner sep=6pt, minimum height=4.35cm},
+  hmm/.style={box, fill=blue!6, draw=blue!55!black},
+  dbs/.style={box, fill=orange!7, draw=orange!70!black},
+  flow/.style={-{Stealth[length=1.8mm]}, thick}
+]
+\node[hmm, anchor=north west] (h) at (0,0) {%
+  \textbf{Categorical HMM (sequence model)}\\[3pt]
+  \textcolor{blue!60!black}{Learns:} initial $\pi$ ($K$), transition $A$ ($K\times K$),
+  emission $B$ ($K\times13$)\\
+  \textcolor{blue!60!black}{Update:} Baum--Welch EM; every epoch rewrites all
+  three arrays from expected counts\\
+  \textcolor{blue!60!black}{Score:} $s(x)=-\log P(x\mid\hat\theta)/L$; flag when
+  $s>\tau$\\
+  \textcolor{blue!60!black}{Decision knob:} threshold $\tau$, calibrated on
+  labeled benign and malware scores};
+\node[dbs, anchor=north west] (d) at (8.4,0) {%
+  \textbf{DBSCAN (density model)}\\[3pt]
+  \textcolor{orange!60!black}{Learns:} scaler means and scales (46), bigram IDF
+  weights (35), core set $\mathcal C$\\
+  \textcolor{orange!60!black}{Update:} a single pass; no epoch or weight
+  trajectory\\
+  \textcolor{orange!60!black}{Score:} $s(x)=\min_{c\in\mathcal C}\|\phi(x)-c\|_2$;
+  flag when $s>\epsilon$\\
+  \textcolor{orange!60!black}{Decision knob:} radius $\epsilon$ (and
+  \texttt{min\_samples})};
+\node[anchor=north, font=\scriptsize, text width=16.6cm, align=center]
+  at (7.95,-5.15) {On the shared held-out split of Table~\ref{tab:state-sweep}:
+  HMM $F_1=0.9756$ with 6 states and $0.9842$ with 12 states; DBSCAN
+  $F_1=0.9959$. The HMM compresses each trace into a small parameter set and
+  models order, while DBSCAN keeps reference vectors as exemplars and models
+  composition plus adjacent pairs.};
+\end{tikzpicture}
+\caption{What each detector learns from the same lifetime representation. The
+HMM updates a fixed-size parameter set iteratively; DBSCAN fits its
+representation and reference cores once, so its cost is dominated by the
+reference set rather than by epochs.}
+\label{fig:detector-compare}
+\end{figure*}
 
 \section{Offline Training and On-Demand Inference}
 \label{sec:meth:inference}
@@ -770,6 +1098,7 @@ The final WinMET-only experiment used separate benign and malware score distribu
 On the test in Table~\ref{tab:latest}, DBSCAN caught 2,389 additional positive-label traces and produced 11 additional benign alarms. The trainer exported DBSCAN because its F1 was higher. The benchmark thus also functions as a model-selection set. Evaluation after choosing an operational model requires a separately locked test set.
 
 \subsection{Hidden-State Sweep on the Combined Corpus}
+\label{sec:state-sweep}
 The sweep uses local Windows captures, WinMET reports, and the
 converted RADAR reports. The staged unlabeled AAU MalData report
 is outside the training inputs. Both runs use the same report-level

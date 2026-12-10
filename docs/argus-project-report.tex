@@ -1,0 +1,1765 @@
+% ============================================================================
+% Argus -- University Project Report (compact edition)
+% Derived from docs/argus-ieee-paper.tex. All technical claims, datasets,
+% configurations and numerical results are preserved from the source paper.
+% Placeholders that must be completed before submission are marked [PLACEHOLDER].
+% ============================================================================
+\documentclass[11pt,a4paper,oneside,openany]{report}
+
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage[margin=1.8cm]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,fit,calc}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.18}
+\usepackage{longtable}
+\usepackage{titlesec}
+\titlespacing*{\section}{0pt}{1.8ex plus .3ex minus .2ex}{0.9ex}
+\titlespacing*{\subsection}{0pt}{1.4ex plus .2ex minus .2ex}{0.6ex}
+
+\usepackage{float}
+\usepackage{caption}
+\usepackage{setspace}
+\usepackage[colorlinks=true,linkcolor=black,urlcolor=blue,citecolor=black]{hyperref}
+\urlstyle{same}
+
+\captionsetup{font=small,labelfont=bf}
+
+\setcounter{secnumdepth}{2}
+\setlength{\emergencystretch}{3em}
+\newcommand{\argus}{\textsc{Argus}}
+
+\begin{document}
+
+% ---------------------------------------------------------------------------
+% Cover page
+% ---------------------------------------------------------------------------
+\begin{titlepage}
+\centering
+\vspace*{1.5cm}
+{\scshape\Large ESI SBA\par}
+\vspace{2.5cm}
+{\Huge\bfseries \argus\par}
+\vspace{0.4cm}
+{\LARGE Windows Host-Based Behavioral\\[2pt] Anomaly Detection System\par}
+\vspace{1.2cm}
+{\large University Project Report\par}
+\vspace{2.5cm}
+\begin{tabular}{@{}ll@{}}
+\textbf{Authors:}       & Bouroumana Moundher \\
+                        & Wassim Sadouki \\
+                        & Ammour Islam \\
+\textbf{Supervisor:}    & Prof. Nassima Dif \\
+\end{tabular}
+\vfill
+{\small
+\textbf{Repository:} \url{https://github.com/mn2rb/argus}\\[2pt]
+\textbf{Research paper:} \url{https://www.mn2rb.me/research/argus-ieee-paper}\par}
+\vspace{0.6cm}
+{\large 2026\par}
+\end{titlepage}
+
+% ---------------------------------------------------------------------------
+% Preliminary pages
+% ---------------------------------------------------------------------------
+\pagenumbering{roman}
+
+\newcommand{\frontheading}[1]{%
+  \par\vspace{0.6em}{\Large\bfseries #1}\par\vspace{0.3em}%
+  \addcontentsline{toc}{chapter}{#1}}
+\frontheading{Abstract}
+Windows event telemetry interleaves observations from concurrently executing
+processes and varies with workload, configuration, and instrumentation.
+\argus\ resolves observations to process lifetimes and constructs ordered
+behavioral traces for scoring. This report documents its acquisition,
+normalization, identity resolution, and feature construction, with attention to
+PID reuse and to the separation of process metadata from detector inputs. Two
+detectors use the same lifetime representation: a categorical hidden Markov
+model scores ordered observations, and a density-based detector scores scaled
+event rates and adjacent-pair features. In an offline evaluation on 91,736
+process traces from 2,716 held-out CAPEv2 malware reports and 86 benign traces
+from two Windows sessions, the detectors achieved malware-label recall of
+97.31\% and 99.92\%, with 8 and 19 benign false alarms. The test uses
+report-derived labels and different collection sources for the two classes. It
+establishes an offline operating-point comparison and motivates evaluation with
+matched instrumentation, held-out hosts, and a separately locked test set.
+
+\vspace{0.6em}
+\noindent\textbf{Keywords:} behavioral anomaly detection, Windows telemetry,
+process lifetime, Sysmon, Event Tracing for Windows, hidden Markov model,
+DBSCAN.
+
+{\tableofcontents}
+{\setcounter{tocdepth}{1}%
+ \let\clearpage\relax
+ \listoffigures
+ \listoftables}
+
+\frontheading{List of Abbreviations}
+\begin{longtable}{@{}ll@{}}
+\toprule
+Abbreviation & Meaning \\
+\midrule
+API     & Application Programming Interface \\
+CAPE    & CAPE Sandbox (CAPEv2) \\
+CUDA    & NVIDIA GPU compute platform \\
+DBSCAN  & Density-Based Spatial Clustering of Applications with Noise \\
+EM      & Expectation--Maximization \\
+ETW     & Event Tracing for Windows \\
+FPR     & False-Positive Rate \\
+HMM     & Hidden Markov Model \\
+IDF     & Inverse Document Frequency \\
+NLL     & Negative Log-Likelihood \\
+PID     & Process Identifier \\
+RADAR   & Ransomware detection dataset used for the Sysmon import \\
+Sysmon  & System Monitor (Microsoft Sysinternals) \\
+TF--IDF & Term Frequency--Inverse Document Frequency \\
+WinMET  & Windows Malware Execution Traces dataset \\
+\bottomrule
+\end{longtable}
+
+\clearpage
+\pagenumbering{arabic}
+
+% ---------------------------------------------------------------------------
+% Chapter 1
+% ---------------------------------------------------------------------------
+\chapter{General Introduction}
+\label{ch:intro}
+
+Windows hosts run applications, services, scheduled tasks, and operating-system
+components concurrently. A malicious process does not appear as an isolated
+record but as a stream of process creations, image loads, file and registry
+operations, network connections, and process interactions interleaved with
+everything else on the machine. Sandbox reports such as CAPEv2 and live
+Sysmon/Event Tracing for Windows (ETW) streams use different vocabularies and
+identifiers, so any system that learns normal behavior must first unify them.
+
+A host-level chronology answers \emph{what appeared, in what order}. It does not
+answer \emph{which execution produced it, and is that execution unusual?}
+Because the scheduler interleaves processes, adjacent records can belong to
+unrelated executions. A background service that issues a registry query between
+an application's image load and file read inserts transitions that never
+occurred inside either process, so sequence models and adjacent-pair features
+become sensitive to which programs happened to be active.
+
+The project therefore addresses two problems: attributing observations to the
+process lifetime that produced them (without merging executions that reuse a
+PID), and scoring the resulting traces with models learned from benign behavior
+and compared under one evaluation protocol. Grouping before modeling makes each
+score attributable to an execution, and lets a semi-supervised sequence model
+and an unsupervised density model be compared on identical inputs. The work is
+also engineering-oriented: it needs collectors, a shared preprocessing path, a
+portable artifact, and an honest boundary between measured results and
+unvalidated claims.
+
+\textbf{Problem statement.} Given heterogeneous Windows telemetry, attribute
+supported observations to process lifetimes, build ordered traces, learn a model
+of benign behavior, and decide whether unseen traces are anomalous. Evaluate the
+decision at process level on held-out data labeled at report or session level,
+for at least two detectors with different learning paradigms.
+
+\textbf{Objectives.} The implemented system (i) collects live Sysmon and ETW
+telemetry and reads CAPEv2/compact reports; (ii) normalizes them into a common
+vocabulary and schema; (iii) resolves lifetimes, handling PID reuse, missing
+start evidence, and ancestry; (iv) builds bounded ordered traces in a compact
+format; (v) implements a semi-supervised categorical HMM fitted only on benign
+sequences; (vi) implements an unsupervised DBSCAN detector on fixed-length
+feature vectors; (vii) evaluates both on the same held-out traces
+(precision, recall, F1, FPR, latency) and exports the better one; and
+(viii) serves the artifact through a local FastAPI scan endpoint.
+
+\textbf{Scope and limitations.} The evaluation is offline. The malware corpus is
+WinMET Volume~2 CAPEv2 data and the benign traces come from Windows captures or
+verified benign reports, so the classes use different instrumentation. Traces
+inherit their report's label, the benchmark is overwhelmingly positive, and each
+lifetime is scored independently, so cross-process evidence is not represented.
+No independent live Windows validation is reported.
+
+\textbf{Anomalies versus malicious activity.} A high score means that an
+execution deviates from the fitted model of normality. It does not establish
+intent or prove malware: a rare legitimate program can be flagged, and a
+malicious helper can evade. Confirming malicious activity needs forensic,
+network, or cross-process evidence. The detectors are triage components.
+
+\textbf{Organization.} Chapter~\ref{ch:background} gives the telemetry and
+mathematical background; Chapter~\ref{ch:architecture} covers requirements and
+architecture; Chapter~\ref{ch:implementation} documents the implementation;
+Chapter~\ref{ch:evaluation} describes datasets, configurations, and recorded
+results; Chapter~\ref{ch:results} discusses them; Chapter~\ref{ch:demo} shows the
+application; Chapter~\ref{ch:conclusion} concludes.
+
+
+% ---------------------------------------------------------------------------
+% Chapter 2
+% ---------------------------------------------------------------------------
+\chapter{Theoretical Background}
+\label{ch:background}
+
+\section{Windows telemetry}
+The \emph{Windows Event Log} is the operating system's structured record of
+activity: each event belongs to a provider and channel, carries an identifier
+and timestamp, and stores fields in an XML payload. \emph{Sysmon}
+\cite{sysmon} is a Sysinternals driver and service that writes
+security-relevant events (process creation and termination, image loads,
+network activity, file and registry changes, process access, remote threads)
+to its own operational channel; \argus\ reads it through the native event-log
+API. \emph{Event Tracing for Windows} (ETW) \cite{etw} is the kernel-level
+tracing facility: a session enables providers for process, file, registry, and
+network activity, and the resulting event trace log is decoded afterwards. It
+observes activity Sysmon does not, at the cost of volume and decoding
+complexity. \emph{CAPEv2} \cite{cape} finally is a malware sandbox that executes
+a sample in an instrumented VM and records the process tree with each process's
+ordered API calls. It is rich behavioral data, but describes a sandbox, not a
+production host. Collection is always a configuration choice, so the observed
+trace is a subset of what the host did.
+
+\section{Process identity and lifetimes}
+A PID is convenient but ephemeral: the operating system reuses numbers after a
+process exits, so treating a PID as identity would merge unrelated executions.
+Argus therefore keys a lifetime by
+\begin{equation}
+  \kappa = (s, p, \ell),
+\end{equation}
+where $s$ is the session or report, $p$ the source PID, and $\ell$ the observed
+start identity of that PID within $s$. A reused PID with a new start identity
+becomes a new key. Creation records also carry parent information, which is used
+to reconstruct ancestry and to scope a capture to a launched process tree;
+each child still receives its own trace and score.
+
+\section{Behavioral anomaly detection}
+Anomaly detection learns a description of normality from a reference sample and
+measures how far a new observation lies from it. \emph{Semi-supervised}
+detection fits on labeled normal data and may use a little labeled data of both
+classes to calibrate a threshold; \emph{unsupervised} detection uses an
+unlabeled pool and relies on the data's own structure, such as density. Both
+assume the reference represents operation, which is precisely where security
+applications become hard: malware evolves, benign workloads change, and
+instrumentation may differ between reference and deployment.
+
+\section{Hidden Markov models}
+A Markov chain models a sequence whose next state depends only on the current
+one. A hidden Markov model (HMM) adds a hidden layer: the system is in a latent
+state $z_t$, the state evolves as a Markov chain, and the observation $x_t$ is
+emitted with a distribution that depends on $z_t$. Here observations are the 13
+canonical event types and the $K$ hidden states are fitted behavioral modes
+without predefined meaning.
+
+The parameters are $\theta=(\boldsymbol{\pi},A,B)$: initial state
+distribution $\boldsymbol{\pi}$, transition probabilities $A_{ij}$, and emission
+probabilities $B_{jv}$. The likelihood of a trace $x=(x_1,\ldots,x_L)$ is
+\begin{equation}
+ P(x\mid\theta)
+ = \sum_{z_{1:L}} \pi_{z_1} B_{z_1x_1}
+   \prod_{t=2}^{L} A_{z_{t-1}z_t}B_{z_tx_t},
+ \label{eq:likelihood}
+\end{equation}
+summed over all latent paths (Figure~\ref{fig:meth:hmm}).
+
+\begin{figure}[!t]
+\centering
+\begin{tikzpicture}[
+  every node/.style={font=\footnotesize},
+  state/.style={draw=blue!65!black, fill=blue!6, circle, minimum size=8mm, inner sep=0pt},
+  obs/.style={draw=black!60, fill=black!4, rounded corners=1pt, minimum size=7mm, inner sep=2pt},
+  trans/.style={-{Latex[length=1.6mm]}, semithick, blue!65!black},
+  emit/.style={-{Latex[length=1.5mm]}, semithick, black!70}
+]
+  \node[state] (s1) at (0,0) {\(z_1\)};
+  \node[state] (s2) at (1.6,0) {\(z_2\)};
+  \node[state] (s3) at (3.2,0) {\(z_3\)};
+  \node (more) at (4.55,0) {\(\cdots\)};
+  \node[state] (sL) at (5.85,0) {\(z_L\)};
+  \node[obs] (x1) at (0,-1.05) {\(x_1\)};
+  \node[obs] (x2) at (1.6,-1.05) {\(x_2\)};
+  \node[obs] (x3) at (3.2,-1.05) {\(x_3\)};
+  \node[obs] (xL) at (5.85,-1.05) {\(x_L\)};
+  \node (prior) at (-.8,0) {\(\pi\)};
+  \draw[trans] (prior) -- (s1);
+  \draw[trans] (s1) -- node[above] {\(A\)} (s2);
+  \draw[trans] (s2) -- (s3);
+  \draw[trans] (s3) -- (more);
+  \draw[trans] (more) -- (sL);
+  \draw[emit] (s1) -- node[right] {\(B\)} (x1);
+  \draw[emit] (s2) -- (x2);
+  \draw[emit] (s3) -- (x3);
+  \draw[emit] (sL) -- (xL);
+  \node at (2.925,-1.72) {One lifetime's observed categorical sequence};
+\end{tikzpicture}
+\caption{Dependencies in the categorical HMM. A chain of latent states generates the observed sequence for each process lifetime.}
+\label{fig:meth:hmm}
+\end{figure}
+
+Direct evaluation is exponential in $L$, so the scaled forward algorithm
+computes it in $O(LK^2)$ time: $u_t(j)=B_{jx_t}\sum_i\alpha_{t-1}(i)A_{ij}$,
+with $u_1(j)=\pi_jB_{jx_1}$, divided by $c_t=\sum_j u_t(j)$; the sequence
+log-likelihood is $\sum_t \log c_t$. Scaling keeps long traces numerically
+stable. \emph{Baum--Welch} is the expectation--maximization algorithm for HMMs
+\cite{rabiner}: the E-step computes the posterior state occupancies
+$\gamma_t(i)$ and pairwise transitions $\xi_t(i,j)$ from the forward and
+backward passes; the M-step normalizes the accumulated expected counts into new
+$\pi$, $A$, and $B$, with a $10^{-3}$ smoothing pseudocount. Each epoch cannot
+decrease the training likelihood, though it need not improve held-out detection.
+
+After fitting, a trace is scored by its length-normalized negative log
+likelihood,
+\begin{equation}
+  s_{\mathrm{HMM}}(x) = -\frac{\log P(x\mid\hat\theta)}{L},
+  \label{eq:hmmscore}
+\end{equation}
+and flagged when $s_{\mathrm{HMM}}(x)>\tau$. Length normalization avoids
+penalizing long traces, though it can dilute a short unusual subsequence. The
+threshold is either the 95th percentile of benign calibration scores or the
+value maximizing balanced accuracy $\tfrac12(\mathrm{TPR}+\mathrm{TNR})$ on
+labeled benign and malware calibration scores. The latter uses malware labels
+only for the decision rule, never for fitting $(\pi,A,B)$.
+
+\section{Density-based clustering with DBSCAN}
+DBSCAN groups points in dense regions and labels sparse points as noise
+\cite{ester}. With radius $\epsilon$ and minimum count $m$, a point is a
+\emph{core point} if at least $m$ points (including itself) lie within
+$\epsilon$. Core points within $\epsilon$ of one another belong to the same
+cluster, together with points reachable through them; unreachable points get
+label $-1$. The number of clusters is discovered automatically and there is no
+iterative weight update: given the vectors, $\epsilon$, and $m$, the solution is
+computed in one pass.
+
+DBSCAN needs fixed-length vectors, so each lifetime is summarized by two groups
+of coordinates. For each of 11 event types $v$, the event proportion in percent
+is
+\begin{equation}
+  r_v(T_g) = 100\,\frac{\sum_{t=1}^{n}\mathbf{1}[e_t = v]}{n}.
+  \label{eq:rate}
+\end{equation}
+DNS queries and terminations have no rate of their own but still contribute to
+the denominator $n$, so the rates can sum below 100\%. The ordered trace is also
+treated as a document, and adjacent pairs $(e_t,e_{t+1})$ are weighted by
+TF--IDF. With pair count $f_q$, $M$ reference traces, and $m_q$ traces
+containing pair $q$:
+\begin{equation}
+  w_q(T_g) = f_q(T_g)\left[1+\log\frac{1+M}{1+m_q}\right].
+  \label{eq:tfidf}
+\end{equation}
+The bigram block is $\ell_2$-normalized and capped at 35 pairs, and the
+concatenated vector is standardized with statistics from the benign reference
+pool, giving 46 dimensions.
+
+At inference the detector holds the fitted core set $\mathcal C$ fixed and scores
+by the distance to the nearest core,
+\begin{equation}
+  s_{\mathrm{DB}}(T_g) = \min_{c\in\mathcal C}\|\phi(T_g)-c\|_2,
+  \label{eq:dbscore}
+\end{equation}
+flagging when it exceeds $\epsilon$. If no core points were found, it returns
+$\epsilon+1$ and therefore flags every query, failing loudly rather than
+silently.
+
+\section{Evaluation metrics}
+With TP and FN the flagged and unflagged positive-label traces and FP and TN the
+flagged and unflagged benign traces:
+\begin{align}
+  \operatorname{Precision} &= \frac{\mathrm{TP}}{\mathrm{TP}+\mathrm{FP}}, &
+  \operatorname{Recall} &= \frac{\mathrm{TP}}{\mathrm{TP}+\mathrm{FN}},\\
+  \operatorname{FPR} &= \frac{\mathrm{FP}}{\mathrm{FP}+\mathrm{TN}}, &
+  \operatorname{F1} &= \frac{2\,\mathrm{TP}}{2\,\mathrm{TP}+\mathrm{FP}+\mathrm{FN}}.
+\end{align}
+Recall is the fraction of positive-label traces flagged, FPR the fraction of
+benign traces wrongly flagged, precision the fraction of alarms that are
+positive, and F1 balances the last two. Balanced accuracy gives each class
+equal weight and is used for the HMM threshold. Because a positive label only
+means ``observed in a malware report'', these metrics measure agreement with
+report-level labels, not whether individual actions were malicious.
+
+
+% ---------------------------------------------------------------------------
+% Chapter 3
+% ---------------------------------------------------------------------------
+\chapter{Requirements Analysis and System Architecture}
+\label{ch:architecture}
+
+\section{Requirements}
+The requirements are derived from the functionality the code provides. The
+system must collect live Sysmon events and bounded kernel ETW captures on
+Windows (FR1--FR2); read raw and compact CAPEv2 reports (FR3); normalize
+supported observations into a common vocabulary and schema (FR4); resolve
+process lifetimes including PID reuse and ancestry (FR5--FR6); group, order,
+deduplicate, filter, and bound events into traces (FR7); persist them compactly
+(FR8); partition benign data by session and malware by report (FR9); fit,
+select, and calibrate the HMM on benign sequences (FR10); fit the DBSCAN
+extractor and core set without labels (FR11); evaluate both detectors on the
+same held-out traces and export the best (FR12); load the artifact and expose
+\texttt{GET /api/v1/scan} (FR13); and return ranked process-level results with
+metadata and collector status (FR14).
+
+Non-functional requirements follow from the domain. Live collection is
+Windows-specific; inference must run on the CPU from portable NumPy artifacts
+even when training used CUDA; resource use is bounded by the 2,000-event trace
+cap and the API parameters; the split, seed, and printed report are
+deterministic; DBSCAN never receives labels; and collection, parsing,
+grouping, features, models, and evaluation stay separate modules so each can
+change independently.
+
+\section{Overall architecture}
+Figure~\ref{fig:arch-system} shows the end-to-end architecture. Argus acquires
+source-specific records, maps supported observations to a common vocabulary,
+and constructs one trace per resolved execution. The offline trainer derives a
+normal reference from benign traces and uses separate data where needed for
+calibration. The server loads the exported artifact at startup and processes
+local Windows telemetry on request. Metadata used to assemble a trace also
+links its score to the execution in the response.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+  x=1cm,y=1cm,font=\scriptsize,
+  block/.style={draw,rounded corners=2pt,align=center,minimum height=.56cm,text width=3.33cm,inner sep=2pt},
+  flow/.style={-{Stealth[length=2mm]},thin}
+]
+\node[block,fill=blue!8] (win) at (0,0) {Windows host\\Sysmon and ETW records};
+\node[block,fill=orange!12] (cape) at (3.93,0) {WinMET sandbox reports\\CAPEv2 process and API records};
+\node[block] (winmap) at (0,-.98) {Normalize and resolve\\Windows process lifetimes};
+\node[block] (capemap) at (3.93,-.98) {Map reported calls and\\retain process boundaries};
+\node[block,text width=4.34cm,fill=blue!8] (traces) at (1.965,-1.99)
+  {Ordered canonical traces and metadata\\compact storage on the offline path};
+\node[block] (fit) at (0,-3.02) {Offline partition, fit, calibrate\\and export selected detector};
+\node[block] (infer) at (3.93,-3.02) {On-demand host scoring\\ranked process-level results};
+\draw[flow] (win)--(winmap);
+\draw[flow] (cape)--(capemap);
+\draw[flow] (winmap.south)--(traces.north west);
+\draw[flow] (capemap.south)--(traces.north east);
+\draw[flow] (traces.south west)--(fit.north);
+\draw[flow] (traces.south east)--node[right,inner sep=1pt] {Windows only} (infer.north);
+\draw[flow] (fit.south) -- ++(0,-.39) -| node[pos=.25,below] {exported artifact} (infer.south);
+\end{tikzpicture}
+\caption{Argus architecture. Both sources contribute offline traces.
+Online scoring uses local Windows traces and the selected fitted
+detector.}
+\label{fig:arch-system}
+\end{figure}
+
+Three properties matter. Both the Windows and sandbox paths converge on the
+same ordered canonical trace, so the detectors never see an XML record or a
+CAPEv2 call directly. The training and inference branches share that
+representation but differ in what they do with it: fit, calibrate, export versus
+load and apply. And the artifact is the only thing crossing from offline to
+online, which keeps the deployed decision reproducible.
+
+The implementation is organized into these packages: \path{collection/} (Sysmon and ETW
+collectors), \path{preprocessing/} (parser, host tracker, grouper, sequence
+and feature builders), \path{models/} (HMM, DBSCAN, CUDA helpers,
+serialization), \path{detection/} (calibration and prediction wrappers),
+\path{evaluation/} (metrics and the comparison routine), \path{server/}
+(FastAPI app and scanner service), and \path{scripts/} (dataset preparation,
+capture, importers, training entry point).
+
+\section{Data acquisition and normalization}
+On Windows, the Sysmon collector queries
+\texttt{Microsoft-Windows-Sysmon/Operational} and the ETW collector starts a
+kernel session for a bounded window; both write JSONL and return status
+metadata. The benign capture utility combines them, filters to the capture
+window, tracks identities, groups traces, and writes one compact report per
+session. Offline, \path{scripts.prepare_dataset} reads CAPEv2 reports (or
+compacts them) into labeled folders. Every record then passes through the event
+parser, which maps source identifiers or API calls to the 13 canonical types and
+fills the common fields; unmappable records, invalid source PIDs, and malformed
+timestamps are rejected. Reported counts therefore distinguish raw records from
+normalized events.
+
+\section{Process lifetime resolution and trace construction}
+Resolution precedes modeling because a Windows chronology interleaves many
+executions: if a background service issues a registry query between an
+application's image load and file read, the global stream introduces
+transitions that never occurred inside either process, and a different
+interleaving can remove them. Grouping by lifetime recovers the
+within-execution adjacency and keeps each observation in its own trace. The
+cost is context: operations distributed across several individually ordinary
+processes may be harder to detect, and the project does not measure a
+global-log baseline.
+
+Records are bucketed by lifetime key and ordered per bucket (timestamps for
+Windows, call indices for raw CAPEv2), exact duplicates are dropped, traces
+below three events or consisting only of lifecycle events are discarded, and
+the rest are clipped to 2,000 events. The compact writer stores ordered types
+and basic metadata in a gzip-compressed report, omitting raw timestamps,
+arguments, and targets.
+
+\section{Offline training architecture}
+The training entry point loads benign and malware traces, splits them, fits both
+detectors, evaluates them, and exports the better one. Benign sessions are
+ordered deterministically by event diversity, trace count, and session
+identifier, then allocated cyclically to \texttt{fit}, \texttt{calibration},
+\texttt{test}, \texttt{fit}, \texttt{fit} --- roughly 60/20/20 while keeping
+each session intact. Malware reports are split at report level; by default
+every fifth ordered report goes to calibration. The HMM is fitted on benign fit
+data, its state count chosen by mean calibration loss, and its threshold
+calibrated on benign calibration data with (by default) malware calibration
+traces, or on benign scores alone at a percentile. DBSCAN fits its extractor
+and cores on the combined benign fit and calibration pool without labels. Both
+score the same test set; the highest-F1 artifact is exported.
+
+\section{On-demand detection architecture}
+Figure~\ref{fig:meth:lifecycle} distinguishes the lifecycles. Offline
+preparation produces one fixed artifact; a scan request loads it, collects
+fresh local telemetry, groups it, transforms each trace with the artifact's
+fitted representation, scores it, and reattaches metadata. The deployed
+detector never learns from scan requests.
+
+\begin{figure}[!t]
+\centering
+\begin{tikzpicture}[
+ every node/.style={font=\scriptsize},
+ blk/.style={draw=black!65, fill=black!4, rounded corners=2pt, align=center,
+             text width=3.02cm, minimum height=7.5mm, inner sep=2pt},
+ training/.style={blk, draw=blue!60!black, fill=blue!6},
+ arrow/.style={-{Latex[length=1.5mm]},semithick}
+]
+ \node[font=\footnotesize\bfseries] at (0,.70) {Offline training};
+ \node[font=\footnotesize\bfseries] at (4.15,.70) {On-demand scan};
+ \node[training] (samples) at (0,0) {Group clean captures and\\prepare calibration reports};
+ \node[training,below=4mm of samples] (fit) {Encode process traces, fit\\and calibrate detectors};
+ \node[training,below=4mm of fit] (artifact) {Export selected detector\\and fitted representation};
+ \node[blk] (load) at (4.15,0) {Load exported detector\\at scanner startup};
+ \node[blk,below=4mm of load] (scan) {Collect and group events\\for the current request};
+ \node[blk,below=4mm of scan] (score) {Transform and score each trace,\\reattach process metadata};
+ \draw[arrow] (samples) -- (fit);
+ \draw[arrow] (fit) -- (artifact);
+ \draw[arrow] (load) -- (scan);
+ \draw[arrow] (scan) -- (score);
+ \draw[arrow,blue!65!black] (artifact.east) -- ++(.43,0) |- (load.west);
+\end{tikzpicture}
+\caption{Offline preparation produces one fixed artifact. A scan request applies it to newly grouped process traces.}
+\label{fig:meth:lifecycle}
+\end{figure}
+
+Components communicate in-process through \texttt{ProcessInstance} objects,
+over HTTP for the scan endpoint (Uvicorn on \texttt{127.0.0.1:8000}), and through
+the joblib artifact, whose path is resolved from \path{ARGUS_MODEL_PATH} or a
+default. Raw collector output is JSON Lines; compact traces are gzip-compressed
+JSON.
+
+% ---------------------------------------------------------------------------
+% Chapter 4
+% ---------------------------------------------------------------------------
+\chapter{System Implementation}
+\label{ch:implementation}
+
+Each component below states its purpose, input, processing, output, and role.
+
+\section{Windows telemetry collection using Sysmon and ETW}
+\emph{Purpose:} acquire live Windows telemetry for scanning and for benign
+reference captures. \emph{Input:} the Sysmon operational channel, ETW kernel
+providers, an event budget, and a capture duration. \emph{Processing:} the
+Sysmon collector queries the channel through the native event-log API, tracking
+record identifiers to avoid duplication and writing JSONL; the ETW collector
+opens a kernel session with the process, network, file, and registry providers
+(for benign capture), writes an event trace log, and decodes it. The benign
+capture combines both for 900~s with a 100,000-event budget by default, filters
+to the capture window, can restrict output to a launched process tree, and
+reports progress every 10~s. The live scanner uses a 2~s ETW window and its own
+limits. \emph{Output:} raw records and collector status.
+\emph{Role:} the entry point for live data; its configuration bounds what the
+pipeline can observe.
+
+\section{Event parsing and normalization}
+\emph{Purpose:} translate heterogeneous sources into one vocabulary and schema.
+\emph{Input:} Sysmon, ETW, CAPEv2 entries and call lists, and compact traces.
+\emph{Processing:} map supported identifiers to the 13 canonical types
+(Table~\ref{tab:arch-events}) and build normalized records with identity,
+target/resource, and evaluation fields. CAPEv2 entries are traversed in order
+with an initial \texttt{ProcessCreate} observation per entry; unsupported
+symbols, invalid PIDs, malformed timestamps, and out-of-window records are
+rejected; traces need at least three events and keep at most 2,000.
+\emph{Output:} normalized events. \emph{Role:} the contract between collection
+and modeling.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[font=\scriptsize,
+  srctype/.style={draw, rounded corners=2pt, fill=black!4, minimum width=3.5cm, minimum height=.65cm, align=center},
+  canbox/.style={draw, rounded corners=2pt, fill=green!8, minimum width=3.3cm, minimum height=3.2cm, align=center},
+  outbox/.style={draw, rounded corners=2pt, fill=blue!7, minimum width=3.3cm, minimum height=.65cm, align=center},
+  flow/.style={-{Stealth[length=1.6mm]}, thick}]
+\node[srctype] (sys) at (0,0.8) {Sysmon\\16 event IDs};
+\node[srctype] (etw) at (0,-0.9) {ETW\\30 provider/event pairs};
+\node[srctype] (cape) at (0,-2.6) {CAPEv2\\43 API calls};
+\node[canbox] (can) at (5.4,-0.9) {13 canonical\\event types};
+\node[outbox] (hmm) at (10.8,0.8) {HMM: 13 symbols\\ + repeat cap 16};
+\node[outbox] (db) at (10.8,-2.6) {DBSCAN: 11 rate coordinates\\ + 35 TF--IDF bigram slots};
+\draw[flow] (sys)--(can);
+\draw[flow] (etw)--(can);
+\draw[flow] (cape)--(can);
+\draw[flow] (can)--(hmm);
+\draw[flow] (can)--(db);
+\node[anchor=west, text=blue!50!black] at (2.35,0.8) {11 types};
+\node[anchor=west, text=blue!50!black] at (2.35,-0.9) {11 types};
+\node[anchor=west, text=blue!50!black] at (2.35,-2.6) {12 types};
+\end{tikzpicture}
+\caption{Supported source variants and the canonical vocabulary they map to.
+Counts come from the parser's mapping tables. Sysmon, ETW, and CAPEv2 each
+reach 11--12 of the 13 types and their union is complete. Identifiers that are
+not mapped receive a non-canonical name and are rejected by the trace filter.}
+\label{fig:event-map}
+\end{figure}
+
+
+\begin{table}[t]
+\caption{Canonical Process-Trace Observation Types}
+\label{tab:arch-events}
+\centering\footnotesize
+\begin{tabular}{@{}p{.24\columnwidth}@{\hspace{5pt}}p{.72\columnwidth}@{}}
+\hline
+Category & Canonical observations \\
+\hline
+Execution & \texttt{ProcessCreate}, \texttt{ProcessTerminate} \\
+Images & \texttt{ImageLoad} \\
+Files & \texttt{FileCreate}, \texttt{FileRead}, \texttt{FileWrite},
+\texttt{FileDelete} \\
+Registry & \texttt{RegistryRead}, \texttt{RegistryWrite} \\
+Network & \texttt{NetworkConnect}, \texttt{DnsQuery} \\
+Process interaction & \texttt{ProcessAccess}, \texttt{RemoteThread} \\
+\hline
+\end{tabular}
+\end{table}
+
+\section{Process identification and lifetime resolution}
+\emph{Purpose:} attribute each observation to one execution. \emph{Input:}
+chronological normalized records with session, source PID, and available start
+evidence. \emph{Processing:} the host tracker maintains an active lifetime per
+PID and an index from (PID, start identity) to lifetime, walks records
+chronologically (creation first, termination last at equal timestamps),
+provisions a lifetime from the first observation when no start was captured, and
+keys it by the recorded start or first-seen time. The key is assigned before
+grouping, so a later stronger start record does not split the execution, and a
+termination closes the active lifetime. \emph{Output:} keyed events and
+\texttt{ProcessInstance} objects. \emph{Role:} makes a score attributable.
+
+\section{PID reuse handling}
+\emph{Purpose:} keep two executions that share a PID apart. \emph{Input:}
+creation, activity, and termination records for the same PID over time.
+\emph{Processing:} PID-derived placeholders are weak evidence and are excluded
+from the identity index; GUIDs, ETW creation times, and other supplied start identities support strong lookups. Unresolved creations are reconciled with the
+active lifetime within a 250-ms window when name, parent, and GUID evidence is
+compatible and name or parent evidence exists. Otherwise a new lifetime starts
+and the previous one closes; a conflicting GUID also separates them, and a weak
+record may be skipped when no lifetime is active. Figure~\ref{fig:arch-identity}
+shows a reused PID receiving two keys and a resolved parent link that supports
+tree selection while the child keeps its own key. \emph{Output:} distinct
+lifetimes where evidence permits. \emph{Role:} prevents mixing unrelated
+executions; missing starts/stops, timestamp ties, and absent GUIDs can still
+leave ambiguity.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+  x=1cm,y=1cm,font=\scriptsize,
+  flow/.style={-{Stealth[length=2mm]},thin}
+]
+\draw[flow,gray] (0.12,0.19)--(7.48,0.19) node[right] {time};
+\draw[very thick,blue!65!black] (0.84,-.27)--(3.20,-.27);
+\draw[very thick,orange!70!black] (4.36,-.27)--(6.98,-.27);
+\foreach \x/\col in {0.84/blue,3.20/blue,4.36/orange,6.98/orange}
+  {\draw[fill=\col!70!black,draw=none] (\x,-.27) circle (1.55pt);}
+\node[align=center] at (2.03,-.66) {PID 420, lifetime \(L_1\)\\\(\kappa_1=(s,420,\ell_1)\)};
+\node[align=center] at (5.67,-.66) {PID 420, lifetime \(L_2\)\\\(\kappa_2=(s,420,\ell_2)\)};
+\node[above] at (0.84,0.32) {start};
+\node[above] at (3.20,0.32) {exit};
+\node[above] at (4.36,0.32) {new start};
+\node[above] at (6.98,0.32) {exit};
+\foreach \x in {0.84,3.20,4.36,6.98}
+  {\draw[gray,densely dotted] (\x,-.23)--(\x,0.31);}
+\node[draw,rounded corners=2pt,fill=blue!8,align=center] (child)
+  at (2.12,-1.56) {Child PID 468\\\(\kappa_3=(s,468,\ell_3)\)};
+\draw[flow] (2.76,-.88) -- (child.north east);
+\end{tikzpicture}
+\caption{Illustrative lifetime resolution. A reused PID receives a
+different start identity. A resolved parent link can support
+process-tree selection while the child keeps its own trace key.}
+\label{fig:arch-identity}
+\end{figure}
+
+\section{Process ancestry and parent-child relationships}
+\emph{Purpose:} reconstruct the process tree for capture scoping and analyst
+context. \emph{Input:} creation records with parent PID (and GUID when
+available) and resolved parent lifetimes. \emph{Processing:} maintain ancestry
+from those signals; for a requested launch, select the root PID and propagate to
+resolved descendants. \emph{Output:} ancestry metadata and optionally a filtered
+trace set. \emph{Role:} improves targeting and explanation but does not merge
+processes --- parent and child remain separate scoring units.
+
+\section{Behavioral trace construction}
+\emph{Purpose:} produce the ordered unit of analysis. \emph{Input:} keyed
+events. \emph{Processing:} bucket by key, order, deduplicate, apply the minimum
+and maximum lengths, drop lifecycle-only traces, and store compactly. A
+parent's creation-related API observation stays in the caller's trace while a
+child entry's start token belongs to the child.
+\emph{Output:} \texttt{ProcessInstance} objects with events, label, family, and
+identity. \emph{Role:} the shared representation of both detectors and sources.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[font=\scriptsize,
+  stage/.style={draw, rounded corners=2pt, minimum height=.7cm, align=center, minimum width=6.4cm},
+  loss/.style={align=left, font=\scriptsize, anchor=west, text width=7.6cm},
+  flow/.style={-{Stealth[length=1.6mm]}, thick}]
+\node[stage, fill=black!4] (s0) at (0,0) {111 compact benign reports};
+\node[stage, fill=blue!6] (s1) at (0,-1.35) {43,265 stored traces\\10,289,624 stored events};
+\node[stage, fill=blue!10] (s2) at (0,-3.0) {12,875 bounded traces\\4,617,323 events};
+\node[stage, fill=blue!16] (s3) at (0,-4.45) {12,824 process lifetimes\\4,595,111 events};
+\node[stage, fill=blue!22] (s4) at (0,-5.9) {8,096 fit \quad 2,370 calibration \quad 2,358 test};
+\draw[flow] (s0)--(s1);
+\draw[flow] (s1)--(s2);
+\draw[flow] (s2)--(s3);
+\draw[flow] (s3)--(s4);
+\node[loss] at (3.7,-0.7) {map every record to one of 13 canonical types};
+\node[loss] at (3.7,-2.2) {$-30,382$ traces with fewer than 3 events\\
+  $-8$ traces with only creation/termination\\
+  $-5,613,043$ events above the 2,000-event cap};
+\node[loss] at (3.7,-3.75) {grouping by $(s,p,\ell)$ merges 51 traces and removes exact duplicates: $-22,212$ events};
+\node[loss] at (3.7,-5.2) {session-level split; no session spans two partitions};
+\end{tikzpicture}
+\caption{Measured preprocessing funnel for the current benign corpus
+(111 compact reports). Counts are computed directly from the stored reports
+with the training loader's rules: supported symbols only, traces with fewer
+than three events or only lifecycle events dropped, and at most 2,000 events
+per trace. The final grouped count is the one the training script uses.}
+\label{fig:preprocess-funnel}
+\end{figure}
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}
+\begin{axis}[
+  ybar, bar width=4pt,
+  width=8.4cm, height=5.2cm,
+  ymin=0, ymax=0.75,
+  xlabel={events per trace}, ylabel={share of objects},
+  xtick={1,2,3,4,5,6,7,8},
+  xticklabels={0--2,3--9,10--29,30--99,100--299,300--999,1000--1999,2000+},
+  tick label style={font=\tiny},
+  label style={font=\scriptsize},
+  title={(a) trace lengths}, title style={font=\scriptsize},
+  grid=major, grid style={draw=black!10},
+  legend style={font=\scriptsize, draw=none, fill=none, legend columns=2,
+                at={(0.5,-0.42)}, anchor=north},
+]
+\addplot[fill=blue!45, draw=blue!70!black] coordinates
+  {(1,0.7022) (2,0.0449) (3,0.0325) (4,0.0273) (5,0.0861) (6,0.0791) (7,0.0085) (8,0.0195)};
+\addlegendentry{stored traces (43,265)}
+\addplot[fill=orange!40, draw=orange!75!black] coordinates
+  {(1,0.0000) (2,0.1503) (3,0.1092) (4,0.0909) (5,0.2895) (6,0.2665) (7,0.0282) (8,0.0653)};
+\addlegendentry{grouped lifetimes (12,824)}
+\end{axis}
+\end{tikzpicture}
+\hfill
+\begin{tikzpicture}
+\begin{axis}[
+  xbar, bar width=4pt,
+  width=8.2cm, height=5.2cm,
+  xmin=-7, xmax=3,
+  xlabel={change in event share (pp)},
+  symbolic y coords={RR,PT,PC,RT,PA,DQ,RW,FD,FR,NC,IL,FC,FW},
+  ytick=data,
+  tick label style={font=\tiny},
+  label style={font=\scriptsize},
+  title={(b) composition shift}, title style={font=\scriptsize},
+  grid=major, grid style={draw=black!10}, ymajorgrids=false,
+  legend style={font=\scriptsize, draw=none, fill=none, legend columns=2,
+                at={(0.5,-0.42)}, anchor=north},
+]
+\addplot[fill=blue!50, draw=blue!70!black] coordinates
+  {(2.04,FW) (1.33,FC) (1.18,IL) (0.86,NC) (0.67,FR) (0.04,FD) (0.01,RW)};
+\addlegendentry{increase}
+\addplot[fill=red!45, draw=red!70!black] coordinates
+  {(-0.16,PC) (-0.22,PT) (-5.74,RR)};
+\addlegendentry{decrease}
+\end{axis}
+\end{tikzpicture}
+\caption{Data before and after filtering and grouping, for the current benign
+corpus. (a) Events per trace: stored compact traces are dominated by very
+short entries (70.2\% have one or two events), while grouped lifetimes shift to
+longer traces (29.0\% at 100--299 and 26.7\% at 300--999). (b) Change in each
+event type's share of all events: removing short traces raises the relative
+weight of file, network, and image activity and lowers that of registry reads,
+which still dominate the corpus. Each series in (a) is normalized to its own
+object count.}
+\label{fig:trace-lengths}
+\end{figure}
+
+
+\section{Feature extraction}
+\emph{Purpose:} encode traces for the two models. \emph{Input:}
+\texttt{ProcessInstance} objects. \emph{Processing:} for the HMM, map events to
+the 13-symbol vocabulary and shorten runs to at most 16; keep explicit lengths so
+the hidden chain restarts at each lifetime. The same encoding is used for
+fitting, calibration, and scoring. For DBSCAN, compute the 11 event rates, the
+TF-IDF bigrams (adjacent pairs, at most 35), concatenate, and standardize with
+statistics from the benign reference pool, yielding 46 dimensions.
+\emph{Output:} an integer array with lengths, or a standardized real matrix.
+\emph{Role:} preserves exact order for the HMM and composition plus local
+transitions for DBSCAN.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[font=\scriptsize,
+  ev/.style={draw, rounded corners=1pt, minimum width=.7cm, minimum height=.45cm, fill=blue!8},
+  box/.style={draw, rounded corners=2pt, inner sep=4pt, align=left},
+  flow/.style={-{Stealth[length=1.6mm]}, thick}]
+\foreach \i/\c in {0/PC,1/IL,2/RR,3/RR,4/FW,5/NC,6/FD,7/PT}
+  \node[ev] (e\i) at (\i*0.78,0) {\c};
+\node[anchor=south west] at (-0.35,0.28) {trace $X_\kappa$};
+\node[box, fill=blue!5, text width=7.3cm, anchor=north west] (hmm) at (0,-0.8) {%
+  \sloppy\textbf{HMM input: ordered sequence, variable length}\\
+  tokens $[1,2,7,7,5,9,6,13]$ \quad 13-symbol vocabulary\\
+  repeat cap 16 per burst \quad $\Rightarrow$ flat $X$ + \texttt{lengths}};
+\node[box, fill=orange!7, text width=7.9cm, anchor=north west] (db) at (8.3,-0.8) {%
+  \sloppy\textbf{DBSCAN input: fixed vector, 46 dimensions}\\
+  11 event rates (6 non-zero here; they sum to 87.5\%)\\
+  $+$ 35 TF--IDF bigram slots (7 adjacent pairs)\\
+  $\Rightarrow$ \texttt{StandardScaler} $\to$ $\phi(X_\kappa)\in\mathbb{R}^{46}$};
+\draw[flow] (e0.south) -- ++(0,-0.3) -| (hmm.north);
+\draw[flow] (e7.south) -- ++(0,-0.3) -| (db.north);
+\end{tikzpicture}
+\caption{\sloppy{}An illustrative trace and the two encodings of the same events. The
+dimensions and caps are the configured values, not measured statistics. The
+HMM keeps order and truncates repeated bursts; DBSCAN discards global order but
+keeps composition and adjacent pairs. The rates can sum below 100\% because
+DNS queries and process terminations have no rate coordinate.}
+\label{fig:encoding}
+\end{figure}
+
+\begin{table}[t]
+\caption{Canonical event vocabulary and its two encodings. ``HMM symbol'' is the
+1-based token index used by the sequence model; ``DBSCAN rate'' marks the 11
+event types that own a rate coordinate.}
+\label{tab:encoding}
+\centering\small
+\begin{tabular}{@{}llcc@{}}
+\toprule
+Canonical event & Code & HMM symbol & DBSCAN rate \\
+\midrule
+ProcessCreate    & PC & 1  & yes \\
+ImageLoad        & IL & 2  & yes \\
+FileCreate       & FC & 3  & yes \\
+FileRead         & FR & 4  & yes \\
+FileWrite        & FW & 5  & yes \\
+FileDelete       & FD & 6  & yes \\
+RegistryRead     & RR & 7  & yes \\
+RegistryWrite    & RW & 8  & yes \\
+NetworkConnect   & NC & 9  & yes \\
+DnsQuery         & DQ & 10 & -- \\
+ProcessAccess    & PA & 11 & yes \\
+RemoteThread     & RT & 12 & yes \\
+ProcessTerminate & PT & 13 & -- \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+
+\section{HMM implementation}
+\emph{Purpose:} learn benign event order and score traces against it.
+\emph{Input:} labeled benign fit traces. \emph{Processing:}
+\texttt{SemiSupervisedProcessHMM} implements scaled forward--backward in NumPy,
+accumulates expected initial, transition, and emission counts, and normalizes
+them each epoch. Defaults: 4 states, 50 epochs, smoothing $10^{-3}$, seed 42,
+repeat cap 16. State counts 2, 4, and 6 are compared by mean benign calibration
+score. The detector calibrates $\tau$ and predicts with
+$s_{\mathrm{HMM}}>\tau$. An optional CUDA path batches the expectations on the
+GPU. \emph{Output:} $(\pi,A,B)$, a threshold, scores, and decisions.
+\emph{Role:} the sequence-based branch.
+
+\section{DBSCAN implementation}
+\emph{Purpose:} build a density reference of benign vectors and score against
+it. \emph{Input:} the unlabeled benign pool (fit plus calibration).
+\emph{Processing:} run scikit-learn DBSCAN with $\epsilon=3.5$ and
+\texttt{min\_samples}$=3$ on the standardized matrix, store core samples, and
+score queries by nearest-neighbor distance to them, flagging above $\epsilon$
+(or returning $\epsilon+1$ when no core exists). An optional CUDA path computes
+the radius graph on the GPU. \emph{Output:} fitted scaler, TF-IDF vocabulary and
+weights, cores, distances, decisions. \emph{Role:} the density branch, and the
+only one that never receives labels.
+
+\section{Model training and calibration}
+\emph{Purpose:} produce one deployable detector. \emph{Input:} benign and
+malware traces from the configured directories. \emph{Processing:} require at
+least three usable benign sessions, reject overlapping report IDs, build the
+session split, optionally split malware for calibration, select the HMM state
+count, calibrate the threshold (percentile or balanced accuracy, ties to the
+higher cutoff), fit DBSCAN on the benign pool, score both on the shared test
+set, and export the higher-F1 detector with its selection reason and scores.
+\emph{Output:} a JSON metric report and a joblib artifact. \emph{Role:} turns
+the two paradigms into comparable operating points.
+
+\section{Model serialization and loading}
+\emph{Purpose:} move a fitted detector to the scanner. \emph{Input:} the
+artifact dictionary (selected model, fitted detector, selection reason,
+benchmark F1, timestamp). \emph{Processing:} add a format version, write to a
+temporary file with joblib compression, atomically replace the target; on load,
+check existence, keys, format version, and model type. The default path is
+\path{models/best_model.joblib}, overridable by \path{ARGUS_MODEL_PATH}.
+\emph{Output:} a validated in-memory artifact. \emph{Role:} the only interface
+between training and the live scanner.
+
+\section{FastAPI scanner implementation}
+\emph{Purpose:} expose the detector as a local service. \emph{Input:} HTTP
+requests to \texttt{GET /api/v1/scan}. \emph{Processing:} the app loads the
+scanner service during lifespan startup; the endpoint accepts the four bounded
+parameters of Table~\ref{tab:api} and delegates to the service, answering 503
+when the service is not initialized. \emph{Output:} a JSON document with host,
+extraction, pipeline, model, summary, and per-process fields. \emph{Role:} the
+user-facing interface.
+
+\begin{table}[!t]
+\caption{On-Demand Scanner Query Parameters}
+\label{tab:api}
+\centering\small
+\begin{tabular}{@{}lrr@{}}
+\toprule
+Parameter & Default & Range \\
+\midrule
+\texttt{max\_events} & 1,000 & 10--10,000 \\
+\texttt{min\_events} & 3 & 1--100 \\
+\texttt{max\_events\_per\_process} & 2,000 & 10--10,000 \\
+\texttt{etw\_capture\_seconds} & 2.0 & 0.5--10.0 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{On-demand process scanning and anomaly scoring}
+\emph{Purpose:} apply the artifact to the running host. \emph{Input:} a scan
+request on Windows. \emph{Processing:} collect Sysmon and ETW records,
+normalize, track lifetimes, group with the requested limits, encode each trace
+exactly as during training with the artifact's representation, score with the
+selected model, and reattach metadata. No fitting or threshold update occurs.
+\emph{Output:} per-trace scores, predictions, and verdicts. \emph{Role:}
+closes the loop while keeping deployment separate from learning.
+
+\section{Output generation and process-level results}
+\emph{Purpose:} make results interpretable and traceable. \emph{Input:} scored
+traces and collector status. \emph{Processing:} assemble host information,
+collector status, pipeline counters (raw, normalized, grouped, minimum events),
+model metadata (artifact path, selection reason, latency), a summary (total,
+anomalous, benign, any flagged), and per-process entries with PID, name, path,
+parent fields, start times, event and sequence counts, score, prediction, and
+verdict. \emph{Output:} the API response. \emph{Role:} separates the statistical
+decision from identity context and never claims more than an anomaly verdict.
+
+
+% ---------------------------------------------------------------------------
+% Chapter 5
+% ---------------------------------------------------------------------------
+\chapter{Experimental Setup and Evaluation}
+\label{ch:evaluation}
+
+The project accumulated several distinct experiments. Each table is therefore
+introduced with the exact configuration that produced it, and results from
+different configurations are never merged.
+
+\section{Datasets}
+\textbf{WinMET Volume 2} \cite{winmet} supplies the malware traces: CAPEv2
+sandbox reports \cite{cape} with a process tree and ordered API calls per
+process, prepared by \path{scripts.prepare_dataset} into
+\texttt{dataset/data/malware}. Every trace inherits its report's label and
+family. \textbf{Benign Windows captures} are recorded on a known-clean host
+with \path{scripts.capture_benign} (Sysmon and ETW, 900~s and 100,000 events by
+default) or supplied as verified benign CAPEv2 reports; training requires at
+least three usable sessions. \textbf{RADAR} \cite{radar} Sysmon CSV logs are
+imported as compact sessions: one goodware session with 1,090 sequences and 62
+ransomware sessions with 978 sequences. Because these exports lack source PIDs
+and GUIDs, a sequence can combine executions of the same binary, and the
+ransomware label applies to the source log. \textbf{AAU MalData} is a 10,000-event
+synthetic export without ground-truth labels; the importer produced 46 traces
+in one compressed report under \texttt{dataset/data/unlabeled}. It is not used
+for supervised evaluation, since that would require independent ground truth.
+
+\section{Preprocessing and partitioning}
+Raw reports are normalized and grouped (Chapter~\ref{ch:implementation}):
+traces below three events or consisting only of lifecycle events are dropped
+and each trace is clipped to 2,000 events. Compact storage keeps ordered types
+and basic metadata. An optional step trims long benign fit traces with the upper
+Tukey fence on $\log(1+L)$.
+
+The split unit is the enclosing benign session or malware report, never the
+trace. Benign sessions are ordered by event diversity, trace count, and session
+identifier and allocated cyclically to \texttt{fit}, \texttt{calibration},
+\texttt{test}, \texttt{fit}, \texttt{fit} (roughly 60/20/20). Malware reports
+are split at report level; by default every fifth ordered report goes to
+calibration. This prevents sharing execution context between calibration and
+test but does not separate hosts, workloads, or malware families.
+
+\subsection{Configuration E1: historical WinMET-only benchmark}
+Table~\ref{tab:historical-partitions} records the partitions of the historical
+benchmark: nine benign Windows sessions and WinMET Volume~2 reports. The benign
+fit partition supplied HMM parameter estimates; the benign calibration partition
+supplied state-count selection and, together with malware calibration, the
+threshold. DBSCAN fitted its extractor and cores on the combined benign fit and
+calibration partitions. Test traces were excluded from both fits and
+calibration.
+
+\begin{table}[!t]
+\caption{Historical Evaluation Partitions Before the RADAR Import}
+\label{tab:historical-partitions}
+\centering\small
+\begin{tabular}{@{}lrr@{}}
+\toprule
+Partition & Sessions/reports & Process traces \\
+\midrule
+Benign fit & 5 & 147 \\
+Benign calibration & 2 & 63 \\
+Benign test & 2 & 86 \\
+\textbf{Benign total} & \textbf{9} & \textbf{296} \\
+\addlinespace
+Malware calibration & 680 & 19,554 \\
+Malware test & 2,716 & 91,736 \\
+\textbf{Malware total} & \textbf{3,396} & \textbf{111,290} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Configuration E2: combined-corpus hidden-state sweep}
+\label{sec:state-sweep}
+This sweep uses local Windows captures, WinMET reports, and converted RADAR
+reports; the AAU export is outside the training inputs. Both runs use the same
+report-level splits, 50 epochs per candidate, and seed 42. The default search
+considers $K\in\{2,4,6\}$ and the expanded search adds $K\in\{8,10,12\}$; each
+selects its HMM by mean benign calibration loss and sets the threshold by
+balanced accuracy on the labeled calibration data. The benign corpus contained 12 sessions and 1,520 traces (204,466 events) after loading and before the
+repeat cap, which leaves 70,867 observations. The malware split contained
+19,744 calibration and 92,524 test traces; RADAR contributed 190 calibration
+and 788 test traces.
+
+\subsection{Configuration E3: notebook evaluation after preprocessing}
+The E3 benign snapshot contained 15 sessions and 1,815 traces (310,667 events),
+including 729 traces from 14 local Windows sessions and 1,086 traces from one
+RADAR goodware session. After lifecycle-only filtering the malware corpus had
+112,236 traces from 3,454 reports; the notebook used 21,569 for calibration and
+90,667 for testing. The run removed 49 length outliers from the benign fit
+partition (upper fence corresponding to 1,083.5 events), leaving 1,444 fit
+sequences and 41,535 encoded HMM observations. The 155 calibration traces also
+formed the DBSCAN reference pool of 1,599 vectors with the trimmed fit traces.
+
+\section{Model configuration and calibration}
+The HMM uses $K$ hidden states over 13 symbols, scaled forward--backward, 50
+Baum--Welch epochs, seed 42, smoothing $10^{-3}$, and a repeat cap of 16. The
+state count is chosen by minimum mean anomaly score on benign calibration
+traces, then the threshold is calibrated: the 95th percentile of benign scores,
+or the threshold maximizing $\tfrac12(\mathrm{TPR}+\mathrm{TNR})$ on labeled
+benign and malware calibration scores (ties favor the higher cutoff). The
+default training command uses the labeled rule when at least two malware reports
+exist, and the percentile rule otherwise or with \texttt{--hmm-percentile}.
+Malware labels never enter the fitting of $(\pi,A,B)$.
+
+DBSCAN uses Euclidean distance with $\epsilon=3.5$ and
+\texttt{min\_samples}$=3$ on vectors of 11 event rates and up to 35 TF-IDF
+bigrams, standardized with statistics from the benign fit and calibration pool.
+It has no threshold calibration beyond $\epsilon$.
+
+Both detectors are scored on the same held-out traces with precision, recall,
+F1, false-positive rate, per-trace latency, the confusion matrix, and a
+per-family breakdown. A positive label means ``observed in a malware report''.
+
+\section{Experimental environment}
+The implementation uses Python with NumPy for the HMM, scikit-learn for
+vectorization, scaling, density fitting, and nearest-core distances, joblib for
+artifacts, and FastAPI with Uvicorn for the service. Training runs on the CPU by
+default; an optional CUDA path (PyTorch) accelerates HMM forward--backward
+batches and DBSCAN radius-neighbor computation, while feature preparation,
+cluster assignment, calibration, and evaluation stay on the CPU. The reported
+notebook results used the CPU path. [PLACEHOLDER: exact CPU, GPU, RAM,
+operating-system version, and package versions of the reported runs are not
+recorded in the source material.]
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[font=\scriptsize,
+  lane/.style={draw, rounded corners=2pt, align=left, inner sep=5pt, text width=7.6cm}]
+\node[lane, fill=blue!6, anchor=north west] (c) at (0,0) {%
+  \textbf{Always on the CPU}\\
+  data loading and normalization\\
+  process grouping and lifetime resolution\\
+  feature preparation (rates, TF--IDF, scaling)\\
+  DBSCAN cluster assignment\\
+  threshold calibration and evaluation\\
+  live scanner inference};
+\node[lane, fill=orange!8, anchor=north west] (g) at (8.3,0) {%
+  \textbf{Accelerated on the GPU with \texttt{--cuda}}\\
+  HMM batched forward--backward expectations\\
+  DBSCAN radius-neighbor graph\\[5pt]
+  \emph{Exported artifacts store NumPy arrays, so the scanner loads them without PyTorch.}};
+\end{tikzpicture}
+\caption{Compute placement during training. The CUDA path accelerates only
+the two stages on the right; all other stages, including the reported notebook
+results, run on the CPU. [PLACEHOLDER: paired CPU-versus-CUDA timings are not
+recorded in the source material; measure them on an NVIDIA host before filling
+in a comparison.]}
+\label{fig:compute-placement}
+\end{figure}
+
+
+\section{Recorded results by configuration}
+\subsection{E1: historical WinMET-only results}
+Five runs are recorded. The first four tested all 111,290 malware-labeled
+traces; the final run reserved 19,554 for calibration and tested the remaining
+91,736. The first run used five benign sessions and 13 benign test traces, later
+runs used 140 and then 86. The rows are historical and their partitions differ,
+so they are a record of operating points rather than a controlled comparison.
+The HMM recall went from 99.65\% (initial baseline) to 0.94\% and 1.25\% after
+benign data expanded, 33.05\% after cleaning and a revised split, and 97.31\%
+with labeled threshold calibration. DBSCAN stayed between 99.91\% and 99.97\%
+throughout, with 0, 58, 58, 19, and 19 benign alarms respectively.
+
+The final E1 run is detailed in Table~\ref{tab:latest}: 97.31\% HMM recall and
+99.92\% DBSCAN recall, with 8 and 19 false alarms among 86 benign traces (FPR
+9.30\% and 22.09\%). F1 was 0.9863 for the HMM and 0.9995 for DBSCAN, so the
+trainer exported DBSCAN.
+
+\begin{table}[!t]
+\caption{Held-Out Test Results Before the RADAR Import}
+\label{tab:latest}
+\centering\small
+\begin{tabular}{@{}lrrrrrrr@{}}
+\toprule
+Detector & TP & FN & FP & TN & Recall & Benign FPR & F1 \\
+\midrule
+Categorical HMM & 89,272 & 2,464 & 8 & 78 & 97.31\% & 9.30\% & 0.9863 \\
+DBSCAN & 91,661 & 75 & 19 & 67 & 99.92\% & 22.09\% & 0.9995 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{E2: combined-corpus state sweep}
+Table~\ref{tab:state-sweep} reports both HMM searches and the DBSCAN result on
+the E2 test split. The mean benign calibration losses for $K=2,4,6,8,10,12$ were
+2.633708, 1.933479, 1.851845, 1.970430, 2.140284, and 1.775241; the default
+search selected six states and the expanded search twelve, with thresholds
+1.4172 and 1.2053. The expanded search detected 1,515 more malware-labeled
+traces and produced ten fewer benign alarms than the default search. Each HMM
+had its own calibrated threshold, so the comparison measures the complete
+search and calibration procedure. DBSCAN achieved the highest F1 and was
+exported by both runs; the twelve-state HMM had the fewest benign alarms.
+
+\begin{table}[!t]
+\caption{Held-Out Results on the Combined Corpus}
+\label{tab:state-sweep}
+\centering\small
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+Detector & Recall & Benign alarms & F1 \\
+\midrule
+HMM, 6 states & 95.26\% & 14/64 & 0.9756 \\
+HMM, 12 states & 96.90\% & 4/64 & 0.9842 \\
+DBSCAN & 99.20\% & 9/64 & 0.9959 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{E3: notebook evaluation}
+Table~\ref{tab:notebook-results} reports the notebook operating points. The HMM
+row comes from a later HMM notebook run whose benign test partition contained
+3,226 traces, while the DBSCAN row uses the 167-trace partition of the E3
+snapshot. Their alarm denominators differ, so the table is not a same-corpus
+comparison.
+
+\begin{table}[!t]
+\caption{Held-Out Notebook Results After Preprocessing}
+\label{tab:notebook-results}
+\centering\small
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+Detector & Recall & Benign alarms & F1 \\
+\midrule
+HMM, 12 states & 97.51\% & 759/3,226 & 0.9832 \\
+DBSCAN & 99.33\% & 17/167 & 0.9966 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+% ---------------------------------------------------------------------------
+% Chapter 6
+% ---------------------------------------------------------------------------
+\chapter{Results and Discussion}
+\label{ch:results}
+
+\section{HMM performance}
+Figure~\ref{fig:hmm-convergence} shows the training likelihood for each state
+count during the E2 sweep: every curve rises steeply and then flattens, and more
+states reach a higher training likelihood. Calibration loss nevertheless chose
+six states in the default search and twelve in the expanded one, not the largest
+model. Training likelihood and held-out detection answer different questions.
+
+\begin{figure}[!t]
+\centering
+\begin{tikzpicture}
+\begin{axis}[
+  width=0.94\columnwidth,
+  height=4.3cm,
+  xlabel={Baum--Welch epoch},
+  ylabel={Mean log-likelihood per event},
+  xmin=1, xmax=50, ymin=-3.0, ymax=-0.5,
+  xtick={1,10,20,30,40,50},
+  ytick={-3,-2.5,-2,-1.5,-1,-0.5},
+  tick label style={font=\scriptsize},
+  label style={font=\scriptsize},
+  grid=major,
+  grid style={draw=black!10},
+  legend style={font=\scriptsize, draw=none, fill=none, legend columns=3,
+                at={(0.5,-0.34)}, anchor=north},
+]
+\addplot[blue!70!black, thick] coordinates {(1,-2.4576) (2,-0.9396) (3,-0.9302) (4,-0.9258) (5,-0.9223) (6,-0.9212) (7,-0.9205) (8,-0.9202) (9,-0.9200) (10,-0.9198) (11,-0.9198) (12,-0.9197) (13,-0.9197) (14,-0.9196) (15,-0.9196) (16,-0.9196) (17,-0.9196) (18,-0.9196) (19,-0.9196) (20,-0.9196) (21,-0.9196) (22,-0.9196) (23,-0.9196) (24,-0.9196) (25,-0.9196) (26,-0.9196) (27,-0.9196) (28,-0.9196) (29,-0.9196) (30,-0.9196) (31,-0.9196) (32,-0.9196) (33,-0.9196) (34,-0.9196) (35,-0.9196) (36,-0.9196) (37,-0.9196) (38,-0.9196) (39,-0.9196) (40,-0.9196) (41,-0.9196) (42,-0.9196) (43,-0.9196) (44,-0.9196) (45,-0.9196) (46,-0.9196) (47,-0.9196) (48,-0.9196) (49,-0.9196) (50,-0.9196)};
+\addlegendentry{$K=2$}
+\addplot[orange!80!black, thick] coordinates {(1,-2.9239) (2,-1.1984) (3,-1.1928) (4,-1.1866) (5,-1.1761) (6,-1.1563) (7,-1.1185) (8,-1.0497) (9,-0.9672) (10,-0.9296) (11,-0.9185) (12,-0.9116) (13,-0.9044) (14,-0.8965) (15,-0.8893) (16,-0.8829) (17,-0.8770) (18,-0.8720) (19,-0.8683) (20,-0.8657) (21,-0.8639) (22,-0.8618) (23,-0.8579) (24,-0.8492) (25,-0.8343) (26,-0.8180) (27,-0.8079) (28,-0.8042) (29,-0.8026) (30,-0.8017) (31,-0.8010) (32,-0.8004) (33,-0.7999) (34,-0.7994) (35,-0.7989) (36,-0.7985) (37,-0.7982) (38,-0.7980) (39,-0.7979) (40,-0.7979) (41,-0.7979) (42,-0.7978) (43,-0.7978) (44,-0.7978) (45,-0.7978) (46,-0.7978) (47,-0.7978) (48,-0.7978) (49,-0.7978) (50,-0.7978)};
+\addlegendentry{$K=4$}
+\addplot[green!50!black, thick] coordinates {(1,-2.8773) (2,-1.1476) (3,-1.0437) (4,-0.9686) (5,-0.9176) (6,-0.8822) (7,-0.8771) (8,-0.8743) (9,-0.8716) (10,-0.8687) (11,-0.8657) (12,-0.8625) (13,-0.8594) (14,-0.8563) (15,-0.8537) (16,-0.8515) (17,-0.8497) (18,-0.8484) (19,-0.8473) (20,-0.8463) (21,-0.8454) (22,-0.8444) (23,-0.8430) (24,-0.8406) (25,-0.8320) (26,-0.8240) (27,-0.8184) (28,-0.8122) (29,-0.8055) (30,-0.7995) (31,-0.7954) (32,-0.7924) (33,-0.7898) (34,-0.7864) (35,-0.7838) (36,-0.7829) (37,-0.7820) (38,-0.7809) (39,-0.7799) (40,-0.7789) (41,-0.7781) (42,-0.7774) (43,-0.7768) (44,-0.7762) (45,-0.7757) (46,-0.7751) (47,-0.7745) (48,-0.7738) (49,-0.7731) (50,-0.7724)};
+\addlegendentry{$K=6$}
+\addplot[red!70!black, thick] coordinates {(1,-2.5493) (2,-1.1620) (3,-1.0810) (4,-0.9803) (5,-0.9265) (6,-0.8953) (7,-0.8668) (8,-0.8435) (9,-0.8270) (10,-0.8139) (11,-0.7989) (12,-0.7809) (13,-0.7676) (14,-0.7571) (15,-0.7518) (16,-0.7457) (17,-0.7356) (18,-0.7215) (19,-0.7110) (20,-0.7052) (21,-0.7008) (22,-0.6968) (23,-0.6934) (24,-0.6889) (25,-0.6841) (26,-0.6822) (27,-0.6815) (28,-0.6809) (29,-0.6805) (30,-0.6800) (31,-0.6796) (32,-0.6792) (33,-0.6788) (34,-0.6784) (35,-0.6780) (36,-0.6776) (37,-0.6771) (38,-0.6766) (39,-0.6761) (40,-0.6755) (41,-0.6749) (42,-0.6742) (43,-0.6735) (44,-0.6727) (45,-0.6719) (46,-0.6710) (47,-0.6700) (48,-0.6689) (49,-0.6677) (50,-0.6664)};
+\addlegendentry{$K=8$}
+\addplot[purple!70!black, thick] coordinates {(1,-2.2416) (2,-1.1123) (3,-0.9795) (4,-0.8348) (5,-0.7689) (6,-0.7435) (7,-0.7338) (8,-0.7301) (9,-0.7274) (10,-0.7252) (11,-0.7236) (12,-0.7222) (13,-0.7208) (14,-0.7195) (15,-0.7184) (16,-0.7173) (17,-0.7161) (18,-0.7149) (19,-0.7136) (20,-0.7123) (21,-0.7111) (22,-0.7103) (23,-0.7097) (24,-0.7090) (25,-0.7082) (26,-0.7072) (27,-0.7057) (28,-0.7036) (29,-0.7007) (30,-0.6970) (31,-0.6929) (32,-0.6885) (33,-0.6839) (34,-0.6792) (35,-0.6753) (36,-0.6725) (37,-0.6707) (38,-0.6694) (39,-0.6685) (40,-0.6678) (41,-0.6670) (42,-0.6663) (43,-0.6656) (44,-0.6649) (45,-0.6640) (46,-0.6631) (47,-0.6620) (48,-0.6608) (49,-0.6594) (50,-0.6577)};
+\addlegendentry{$K=10$}
+\addplot[teal!80!black, thick] coordinates {(1,-2.5676) (2,-1.1442) (3,-1.0924) (4,-0.9788) (5,-0.8490) (6,-0.7896) (7,-0.7652) (8,-0.7504) (9,-0.7383) (10,-0.7220) (11,-0.6944) (12,-0.6826) (13,-0.6767) (14,-0.6726) (15,-0.6695) (16,-0.6659) (17,-0.6613) (18,-0.6552) (19,-0.6517) (20,-0.6495) (21,-0.6473) (22,-0.6449) (23,-0.6424) (24,-0.6396) (25,-0.6365) (26,-0.6331) (27,-0.6298) (28,-0.6268) (29,-0.6246) (30,-0.6231) (31,-0.6219) (32,-0.6208) (33,-0.6201) (34,-0.6195) (35,-0.6189) (36,-0.6184) (37,-0.6177) (38,-0.6171) (39,-0.6164) (40,-0.6157) (41,-0.6149) (42,-0.6140) (43,-0.6130) (44,-0.6121) (45,-0.6115) (46,-0.6110) (47,-0.6107) (48,-0.6104) (49,-0.6101) (50,-0.6097)};
+\addlegendentry{$K=12$}
+\end{axis}
+\end{tikzpicture}
+\caption{Baum--Welch convergence recorded during the hidden-state sweep of
+Section~\ref{sec:state-sweep}. Each curve is the mean log likelihood per
+event on the benign fit partition (303 traces, 42,519 events) after each
+epoch. A larger state count reaches a higher fit likelihood, while the
+calibration loss in Table~\ref{tab:state-sweep} selects the operating model.}
+\label{fig:hmm-convergence}
+\end{figure}
+
+The E1 history shows the same distinction. The early 99.65\% recall came from a
+benign test set of 13 traces; when benign diversity grew, recall collapsed to
+0.94--1.25\% under benign-only calibration. Cleaning, a revised split, and above
+all labeled threshold calibration brought it to 97.31\%. The improvement came
+from the decision rule, not from new HMM parameters, and the differing malware
+partitions prevent isolating that effect by subtraction.
+
+A short instrumented fit (4 states, 12 epochs, 400 benign fit traces, 50,606
+events) showed how the weights move: the emission matrix $B$ moved further from
+its initialization than the transition matrix $A$, both kept changing after the
+likelihood had flattened, and the states differentiated --- one kept a
+near-zero self-transition while the others settled around 0.6--0.75. The final
+emission rows concentrated on a few symbols, dominated by \texttt{RegistryRead}
+and \texttt{FileCreate}, consistent with the registry-heavy benign capture.
+This run is illustrative, not the reported benchmark.
+
+\begin{figure}[!t]
+\centering
+\begin{tikzpicture}
+\begin{axis}[width=4.7cm,height=4.2cm,title={(a) parameter displacement},
+  xlabel={epoch},ylabel={$\|\theta_t-\theta_0\|_F$},
+  xmin=1,xmax=12,ymin=0,ymax=1.75,xtick={1,4,8,12},ytick={0,0.5,1,1.5},
+  tick label style={font=\scriptsize},label style={font=\scriptsize},
+  title style={font=\scriptsize},grid=major,grid style={draw=black!10},
+  legend style={font=\scriptsize,draw=none,fill=none,at={(0.97,0.03)},anchor=south east}]
+\addplot[blue!70!black,thick] coordinates {(1,1.266) (2,1.271) (3,1.277) (4,1.291) (5,1.327) (6,1.401) (7,1.478) (8,1.513) (9,1.518) (10,1.517) (11,1.514) (12,1.510)};
+\addlegendentry{$B$}
+\addplot[orange!80!black,thick] coordinates {(1,0.455) (2,0.443) (3,0.434) (4,0.427) (5,0.439) (6,0.563) (7,0.801) (8,0.932) (9,0.967) (10,0.985) (11,1.004) (12,1.023)};
+\addlegendentry{$A$}
+\end{axis}
+\end{tikzpicture}
+\hfill
+\begin{tikzpicture}
+\begin{axis}[width=4.7cm,height=4.2cm,title={(b) self-transition},
+  xlabel={epoch},ylabel={$A_{ii}$},
+  xmin=1,xmax=12,ymin=0,ymax=0.85,xtick={1,4,8,12},
+  tick label style={font=\scriptsize},label style={font=\scriptsize},
+  title style={font=\scriptsize},grid=major,grid style={draw=black!10},
+  legend style={font=\scriptsize,draw=none,fill=none,legend columns=2,
+    at={(0.5,-0.33)},anchor=north}]
+\addplot[blue!70!black, thick] coordinates {(1,0.022) (2,0.023) (3,0.024) (4,0.026) (5,0.027) (6,0.029) (7,0.030) (8,0.031) (9,0.033) (10,0.036) (11,0.038) (12,0.040)};
+\addlegendentry{$S_1$}
+\addplot[orange!80!black, thick] coordinates {(1,0.356) (2,0.371) (3,0.393) (4,0.431) (5,0.499) (6,0.592) (7,0.663) (8,0.689) (9,0.695) (10,0.700) (11,0.707) (12,0.714)};
+\addlegendentry{$S_2$}
+\addplot[green!50!black, thick] coordinates {(1,0.195) (2,0.224) (3,0.255) (4,0.296) (5,0.372) (6,0.509) (7,0.642) (8,0.701) (9,0.722) (10,0.736) (11,0.747) (12,0.757)};
+\addlegendentry{$S_3$}
+\addplot[red!70!black, thick] coordinates {(1,0.437) (2,0.454) (3,0.468) (4,0.480) (5,0.491) (6,0.503) (7,0.517) (8,0.532) (9,0.551) (10,0.572) (11,0.595) (12,0.621)};
+\addlegendentry{$S_4$}
+\end{axis}
+\end{tikzpicture}
+\hfill
+\begin{tikzpicture}[x=0.5cm,y=0.5cm]
+\pgfmathsetmacro{\shadeval}{0.3}
+\fill[blue!\shadeval] (0.5,-0.5) rectangle (1.5,-1.5);
+\pgfmathsetmacro{\shadeval}{6.4}
+\fill[blue!\shadeval] (1.5,-0.5) rectangle (2.5,-1.5);
+\pgfmathsetmacro{\shadeval}{58.8}
+\fill[blue!\shadeval] (2.5,-0.5) rectangle (3.5,-1.5);
+\node[font=\tiny,text=white] at (3,-1) {0.59};
+\pgfmathsetmacro{\shadeval}{13.8}
+\fill[blue!\shadeval] (3.5,-0.5) rectangle (4.5,-1.5);
+\pgfmathsetmacro{\shadeval}{12.8}
+\fill[blue!\shadeval] (4.5,-0.5) rectangle (5.5,-1.5);
+\pgfmathsetmacro{\shadeval}{1.0}
+\fill[blue!\shadeval] (5.5,-0.5) rectangle (6.5,-1.5);
+\pgfmathsetmacro{\shadeval}{4.0}
+\fill[blue!\shadeval] (6.5,-0.5) rectangle (7.5,-1.5);
+\pgfmathsetmacro{\shadeval}{0.0}
+\fill[blue!\shadeval] (7.5,-0.5) rectangle (8.5,-1.5);
+\pgfmathsetmacro{\shadeval}{2.8}
+\fill[blue!\shadeval] (8.5,-0.5) rectangle (9.5,-1.5);
+\pgfmathsetmacro{\shadeval}{0.0}
+\fill[blue!\shadeval] (9.5,-0.5) rectangle (10.5,-1.5);
+\pgfmathsetmacro{\shadeval}{0.0}
+\fill[blue!\shadeval] (10.5,-0.5) rectangle (11.5,-1.5);
+\pgfmathsetmacro{\shadeval}{0.0}
+\fill[blue!\shadeval] (11.5,-0.5) rectangle (12.5,-1.5);
+\pgfmathsetmacro{\shadeval}{0.2}
+\fill[blue!\shadeval] (12.5,-0.5) rectangle (13.5,-1.5);
+\pgfmathsetmacro{\shadeval}{0.7}
+\fill[blue!\shadeval] (0.5,-1.5) rectangle (1.5,-2.5);
+\pgfmathsetmacro{\shadeval}{5.4}
+\fill[blue!\shadeval] (1.5,-1.5) rectangle (2.5,-2.5);
+\pgfmathsetmacro{\shadeval}{0.3}
+\fill[blue!\shadeval] (2.5,-1.5) rectangle (3.5,-2.5);
+\pgfmathsetmacro{\shadeval}{0.0}
+\fill[blue!\shadeval] (3.5,-1.5) rectangle (4.5,-2.5);
+\pgfmathsetmacro{\shadeval}{0.0}
+\fill[blue!\shadeval] (4.5,-1.5) rectangle (5.5,-2.5);
+\pgfmathsetmacro{\shadeval}{0.0}
+\fill[blue!\shadeval] (5.5,-1.5) rectangle (6.5,-2.5);
+\pgfmathsetmacro{\shadeval}{82.7}
+\fill[blue!\shadeval] (6.5,-1.5) rectangle (7.5,-2.5);
+\node[font=\tiny,text=white] at (7,-2) {0.83};
+\pgfmathsetmacro{\shadeval}{10.6}
+\fill[blue!\shadeval] (7.5,-1.5) rectangle (8.5,-2.5);
+\pgfmathsetmacro{\shadeval}{0.0}
+\fill[blue!\shadeval] (8.5,-1.5) rectangle (9.5,-2.5);
+\pgfmathsetmacro{\shadeval}{0.0}
+\fill[blue!\shadeval] (9.5,-1.5) rectangle (10.5,-2.5);
+\pgfmathsetmacro{\shadeval}{0.0}
+\fill[blue!\shadeval] (10.5,-1.5) rectangle (11.5,-2.5);
+\pgfmathsetmacro{\shadeval}{0.0}
+\fill[blue!\shadeval] (11.5,-1.5) rectangle (12.5,-2.5);
+\pgfmathsetmacro{\shadeval}{0.3}
+\fill[blue!\shadeval] (12.5,-1.5) rectangle (13.5,-2.5);
+\pgfmathsetmacro{\shadeval}{0.0}
+\fill[blue!\shadeval] (0.5,-2.5) rectangle (1.5,-3.5);
+\pgfmathsetmacro{\shadeval}{0.8}
+\fill[blue!\shadeval] (1.5,-2.5) rectangle (2.5,-3.5);
+\pgfmathsetmacro{\shadeval}{59.9}
+\fill[blue!\shadeval] (2.5,-2.5) rectangle (3.5,-3.5);
+\node[font=\tiny,text=white] at (3,-3) {0.60};
+\pgfmathsetmacro{\shadeval}{17.7}
+\fill[blue!\shadeval] (3.5,-2.5) rectangle (4.5,-3.5);
+\pgfmathsetmacro{\shadeval}{16.8}
+\fill[blue!\shadeval] (4.5,-2.5) rectangle (5.5,-3.5);
+\pgfmathsetmacro{\shadeval}{0.1}
+\fill[blue!\shadeval] (5.5,-2.5) rectangle (6.5,-3.5);
+\pgfmathsetmacro{\shadeval}{0.2}
+\fill[blue!\shadeval] (6.5,-2.5) rectangle (7.5,-3.5);
+\pgfmathsetmacro{\shadeval}{0.2}
+\fill[blue!\shadeval] (7.5,-2.5) rectangle (8.5,-3.5);
+\pgfmathsetmacro{\shadeval}{4.2}
+\fill[blue!\shadeval] (8.5,-2.5) rectangle (9.5,-3.5);
+\pgfmathsetmacro{\shadeval}{0.0}
+\fill[blue!\shadeval] (9.5,-2.5) rectangle (10.5,-3.5);
+\pgfmathsetmacro{\shadeval}{0.0}
+\fill[blue!\shadeval] (10.5,-2.5) rectangle (11.5,-3.5);
+\pgfmathsetmacro{\shadeval}{0.0}
+\fill[blue!\shadeval] (11.5,-2.5) rectangle (12.5,-3.5);
+\pgfmathsetmacro{\shadeval}{0.0}
+\fill[blue!\shadeval] (12.5,-2.5) rectangle (13.5,-3.5);
+\pgfmathsetmacro{\shadeval}{0.0}
+\fill[blue!\shadeval] (0.5,-3.5) rectangle (1.5,-4.5);
+\pgfmathsetmacro{\shadeval}{0.3}
+\fill[blue!\shadeval] (1.5,-3.5) rectangle (2.5,-4.5);
+\pgfmathsetmacro{\shadeval}{7.4}
+\fill[blue!\shadeval] (2.5,-3.5) rectangle (3.5,-4.5);
+\pgfmathsetmacro{\shadeval}{0.0}
+\fill[blue!\shadeval] (3.5,-3.5) rectangle (4.5,-4.5);
+\pgfmathsetmacro{\shadeval}{0.1}
+\fill[blue!\shadeval] (4.5,-3.5) rectangle (5.5,-4.5);
+\pgfmathsetmacro{\shadeval}{0.0}
+\fill[blue!\shadeval] (5.5,-3.5) rectangle (6.5,-4.5);
+\pgfmathsetmacro{\shadeval}{91.5}
+\fill[blue!\shadeval] (6.5,-3.5) rectangle (7.5,-4.5);
+\node[font=\tiny,text=white] at (7,-4) {0.92};
+\pgfmathsetmacro{\shadeval}{0.5}
+\fill[blue!\shadeval] (7.5,-3.5) rectangle (8.5,-4.5);
+\pgfmathsetmacro{\shadeval}{0.1}
+\fill[blue!\shadeval] (8.5,-3.5) rectangle (9.5,-4.5);
+\pgfmathsetmacro{\shadeval}{0.0}
+\fill[blue!\shadeval] (9.5,-3.5) rectangle (10.5,-4.5);
+\pgfmathsetmacro{\shadeval}{0.0}
+\fill[blue!\shadeval] (10.5,-3.5) rectangle (11.5,-4.5);
+\pgfmathsetmacro{\shadeval}{0.0}
+\fill[blue!\shadeval] (11.5,-3.5) rectangle (12.5,-4.5);
+\pgfmathsetmacro{\shadeval}{0.1}
+\fill[blue!\shadeval] (12.5,-3.5) rectangle (13.5,-4.5);
+\node[font=\scriptsize,anchor=east] at (0.35,-1) {$S_1$};
+\node[font=\scriptsize,anchor=east] at (0.35,-2) {$S_2$};
+\node[font=\scriptsize,anchor=east] at (0.35,-3) {$S_3$};
+\node[font=\scriptsize,anchor=east] at (0.35,-4) {$S_4$};
+\node[rotate=90,anchor=west,font=\tiny] at (1,-4.55) {PC};
+\node[rotate=90,anchor=west,font=\tiny] at (2,-4.55) {IL};
+\node[rotate=90,anchor=west,font=\tiny] at (3,-4.55) {FC};
+\node[rotate=90,anchor=west,font=\tiny] at (4,-4.55) {FR};
+\node[rotate=90,anchor=west,font=\tiny] at (5,-4.55) {FW};
+\node[rotate=90,anchor=west,font=\tiny] at (6,-4.55) {FD};
+\node[rotate=90,anchor=west,font=\tiny] at (7,-4.55) {RR};
+\node[rotate=90,anchor=west,font=\tiny] at (8,-4.55) {RW};
+\node[rotate=90,anchor=west,font=\tiny] at (9,-4.55) {NC};
+\node[rotate=90,anchor=west,font=\tiny] at (10,-4.55) {DQ};
+\node[rotate=90,anchor=west,font=\tiny] at (11,-4.55) {PA};
+\node[rotate=90,anchor=west,font=\tiny] at (12,-4.55) {RT};
+\node[rotate=90,anchor=west,font=\tiny] at (13,-4.55) {PT};
+\draw[black!25] (0.5,-0.5) rectangle (13.5,-4.5);
+\node[font=\scriptsize] at (7,0.15) {(c) emission};
+\end{tikzpicture}
+\caption{How the HMM weights move during fitting. The run is illustrative rather
+than the reported benchmark: $K=4$, 12 Baum--Welch epochs, on 400 benign fit
+traces (50,606 events) from the current corpus. (a) Frobenius distance of the
+transition $A$ and emission $B$ matrices from their seeded initial values.
+(b) Self-transition probability of each hidden state. (c) Final emission
+distribution per state; darker cells are more probable and the column codes are
+PC, IL, FC, FR, FW, FD, RR, RW, NC, DQ, PA, RT, PT. The states specialize on a few symbols, with
+\texttt{RegistryRead} and \texttt{FileCreate} dominating, consistent with the registry-heavy benign capture.}
+\label{fig:hmm-weights}
+\end{figure}
+
+\section{DBSCAN performance}
+DBSCAN was consistently the stronger detector in the recorded tables: 99.92\%
+recall with 19 false alarms among 86 benign traces in E1, 99.20\% with 9 among
+64 in E2, and 99.33\% on the 167-trace E3 partition. Its weakness is the
+false-positive rate: 22.09\%, 14.06\%, and 10.18\% respectively. High F1 on an
+overwhelmingly positive benchmark says little about the alarm burden on a benign
+host, where the base rate is reversed.
+
+Figure~\ref{fig:dbscan-sweep} measures the $\epsilon$ sensitivity on the current
+benign reference pool (10,466 traces, \texttt{min\_samples}$=3$): from
+$\epsilon=2.0$ to $6.0$ the number of clusters falls from 78 to 12 and noise
+traces from 381 to 105, as a larger radius merges groups and admits more points.
+The reported $\epsilon=3.5$ lies in the steep part of both curves, so the
+operating point is sensitive to this hyperparameter and a sweep should accompany
+deployment. The ten largest TF-IDF bigram weights were dominated by repeated
+file deletions and network/file-write combinations. DBSCAN has no iterative
+weights at all: its scaler statistics, IDF weights, and core set are fixed after
+one pass, whereas the HMM rewrites its parameters every epoch.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}
+\begin{axis}[width=4.9cm,height=3.8cm,title={(a) clusters},
+  xlabel={$\epsilon$},ylabel={clusters},
+  xmin=2,xmax=6,ymin=0,ymax=90,xtick={2,3,4,5,6},
+  tick label style={font=\scriptsize},label style={font=\scriptsize},
+  title style={font=\scriptsize},grid=major,grid style={draw=black!10}]
+\addplot[blue!70!black,thick] coordinates {(2.0,78) (2.25,69) (2.5,61) (2.75,54) (3.0,52) (3.25,50) (3.5,49) (3.75,45) (4.0,34) (4.25,31) (4.5,27) (4.75,28) (5.0,23) (5.25,18) (5.5,16) (5.75,15) (6.0,12)};
+\draw[dashed,gray] (axis cs:3.5,0) -- (axis cs:3.5,90);
+\end{axis}
+\end{tikzpicture}
+\hfill
+\begin{tikzpicture}
+\begin{axis}[width=4.9cm,height=3.8cm,title={(b) noise traces},
+  xlabel={$\epsilon$},ylabel={noise traces},
+  xmin=2,xmax=6,ymin=0,ymax=420,xtick={2,3,4,5,6},
+  tick label style={font=\scriptsize},label style={font=\scriptsize},
+  title style={font=\scriptsize},grid=major,grid style={draw=black!10}]
+\addplot[red!70!black,thick] coordinates {(2.0,381) (2.25,350) (2.5,309) (2.75,274) (3.0,242) (3.25,228) (3.5,201) (3.75,181) (4.0,163) (4.25,153) (4.5,149) (4.75,138) (5.0,135) (5.25,124) (5.5,116) (5.75,107) (6.0,105)};
+\draw[dashed,gray] (axis cs:3.5,0) -- (axis cs:3.5,420);
+\end{axis}
+\end{tikzpicture}
+\hfill
+\begin{tikzpicture}
+\begin{axis}[width=4.9cm,height=3.8cm,title={(c) core points},
+  xlabel={$\epsilon$},ylabel={core points},
+  xmin=2,xmax=6,ymin=0,ymax=10600,xtick={2,3,4,5,6},
+  tick label style={font=\scriptsize},label style={font=\scriptsize},
+  title style={font=\scriptsize},grid=major,grid style={draw=black!10}]
+\addplot[green!50!black,thick] coordinates {(2.0,10061) (2.25,10097) (2.5,10136) (2.75,10171) (3.0,10208) (3.25,10216) (3.5,10240) (3.75,10264) (4.0,10284) (4.25,10302) (4.5,10309) (4.75,10318) (5.0,10324) (5.25,10333) (5.5,10340) (5.75,10352) (6.0,10356)};
+\draw[dashed,gray] (axis cs:3.5,0) -- (axis cs:3.5,10600);
+\end{axis}
+\end{tikzpicture}
+\caption{The DBSCAN density solution as the radius grows, on the current benign
+reference pool (10,466 traces, $\texttt{min\_samples}=3$). DBSCAN has no iterative
+convergence; the figure shows how its single-pass solution stabilises instead.
+The dashed line marks the reported $\epsilon=3.5$ (49 clusters, 201 noise traces,
+10,240 core points). The sweep is reproduced in \texttt{notebooks/03\_dbscan\_training.ipynb}.}
+\label{fig:dbscan-sweep}
+\end{figure}
+
+\section{Sequence-based versus density-based detection}
+The HMM assigns a probability to the whole ordered sequence and reacts to
+unlikely transitions; DBSCAN ignores global order and uses composition and
+adjacent pairs, scoring geometric distance to observed exemplars. DBSCAN
+separates ordinary-looking vectors well and tends to alarm more when the
+reference is narrow, while the HMM depends strongly on the threshold rule and
+can collapse to low recall under benign-only calibration. The HMM compresses
+the training data into $K+K^2+13K$ entries for $K$ states; DBSCAN keeps a core
+set that grows with the reference pool.
+
+\begin{figure}[!t]
+\centering
+\begin{tikzpicture}[font=\scriptsize,
+  box/.style={draw, rounded corners=3pt, align=left, text width=7.3cm,
+              inner sep=6pt, minimum height=4.35cm},
+  hmm/.style={box, fill=blue!6, draw=blue!55!black},
+  dbs/.style={box, fill=orange!7, draw=orange!70!black},
+  flow/.style={-{Stealth[length=1.8mm]}, thick}
+]
+\node[hmm, anchor=north west] (h) at (0,0) {%
+  \textbf{Categorical HMM (sequence model)}\\[3pt]
+  \textcolor{blue!60!black}{Learns:} initial $\pi$ ($K$), transition $A$ ($K\times K$),
+  emission $B$ ($K\times13$)\\
+  \textcolor{blue!60!black}{Update:} Baum--Welch EM; every epoch rewrites all
+  three arrays from expected counts\\
+  \textcolor{blue!60!black}{Score:} $s(x)=-\log P(x\mid\hat\theta)/L$; flag when
+  $s>\tau$\\
+  \textcolor{blue!60!black}{Decision knob:} threshold $\tau$, calibrated on
+  labeled benign and malware scores};
+\node[dbs, anchor=north west] (d) at (8.1,0) {%
+  \textbf{DBSCAN (density model)}\\[3pt]
+  \textcolor{orange!60!black}{Learns:} scaler means and scales (46), bigram IDF
+  weights (35), core set $\mathcal C$\\
+  \textcolor{orange!60!black}{Update:} a single pass; no epoch or weight
+  trajectory\\
+  \textcolor{orange!60!black}{Score:} $s(x)=\min_{c\in\mathcal C}\|\phi(x)-c\|_2$;
+  flag when $s>\epsilon$\\
+  \textcolor{orange!60!black}{Decision knob:} radius $\epsilon$ (and
+  \texttt{min\_samples})};
+\node[anchor=north, font=\scriptsize, text width=15.4cm, align=center]
+  at (7.95,-5.15) {On the shared held-out split of Table~\ref{tab:state-sweep}:
+  HMM $F_1=0.9756$ with 6 states and $0.9842$ with 12 states; DBSCAN
+  $F_1=0.9959$. The HMM compresses each trace into a small parameter set and
+  models order, while DBSCAN keeps reference vectors as exemplars and models
+  composition plus adjacent pairs.};
+\end{tikzpicture}
+\caption{What each detector learns from the same lifetime representation. The
+HMM updates a fixed-size parameter set iteratively; DBSCAN fits its
+representation and reference cores once, so its cost is dominated by the
+reference set rather than by epochs.}
+\label{fig:detector-compare}
+\end{figure}
+
+\section{False-positive behavior}
+The benign alarm counts are the most deployment-relevant numbers: 8/86, 19/86,
+14/64, 4/64, 9/64, and 67/167 across the recorded runs. A process-level false
+positive can come from a rare legitimate workload the benign reference lacks, or
+from instrumentation differences between reference and host. The radius sweep
+shows that $\epsilon$ directly controls the alarm count, so calibrating it is a
+practical lever, not a detail.
+
+\section{Detection performance and practical implications}
+The dominant positive class makes F1 optimistic: precision is high mainly
+because nearly every trace is positive. Recall differences between the
+detectors are real on the recorded splits but depend on the threshold scheme and
+the benign snapshot. The per-family breakdown shows uneven detection, as
+expected when a family's behavior differs from the benign reference in ways the
+features capture. The HMM's 0.94--1.25\% recalls in the middle E1 runs show that
+a badly calibrated cutoff can effectively disable it.
+
+Attributing a score to a lifetime has operational value: an alert names the
+execution, its PID, start time, and parent, and one artifact can serve many
+hosts. The cost is context --- cross-process stages, injected code in a
+legitimate process, and long-lived processes whose behavior changes are only
+partially represented. Process-level grouping is a useful middle ground, not a
+complete model of an intrusion.
+
+\section{Limitations from dataset composition and telemetry}
+Benign and malware labels are strongly associated with different collection
+sources: Windows captures and Sysmon for benign, CAPEv2 sandbox reports for
+malware. A model can exploit that association through token coverage, repeated
+calls, trace boundaries, or event-pair frequencies. A trace from a malware
+report may represent a helper or system process, and a rare clean program can be
+flagged when the reference lacks a similar trace. A finite capture can miss a
+lifetime's start, termination, or a decisive short interval, and provider
+configuration changes what is recorded even for identical execution.
+
+\section{Offline evaluation versus Windows deployment}
+All results are offline. The live scanner differs from the training capture:
+its ETW window is two seconds rather than 900, it may add the network provider,
+and Sysmon and auxiliary channels supply the file and registry events that the
+benign capture obtains from kernel providers. The same encoder therefore sees a
+different observation process during a scan. No independent live Windows
+validation is reported. For prevalence $\rho$, expected alert precision under
+fixed error rates is
+\begin{equation}
+  \frac{\rho\,\operatorname{Recall}}
+       {\rho\,\operatorname{Recall}+(1-\rho)\,\operatorname{FPR}},
+\end{equation}
+so with FPR near 10--22\%, a mostly benign host will generate many alarms even at
+high recall. The expression itself assumes the error rates transfer, which has
+not been shown.
+
+\section{Summary of the evidence}
+The results support three cautious statements. The pipeline can attribute
+telemetry to lifetimes and learn from it end to end. The two paradigms produce
+different measurable operating points on the same split, with DBSCAN ahead on F1
+and the HMM more sensitive to calibration. False-positive rates remain too high,
+and instrumentation too mismatched, to claim reliable real-world detection.
+
+
+% ---------------------------------------------------------------------------
+% Chapter 7
+% ---------------------------------------------------------------------------
+\chapter{Application Demonstration}
+\label{ch:demo}
+
+\section{Startup and model loading}
+The service starts from the repository root with \texttt{python main.py},
+which runs the FastAPI application with Uvicorn on \texttt{127.0.0.1:8000}. The
+lifespan handler loads the scanner service during startup; if it cannot, the
+endpoint answers HTTP 503. The artifact path comes from \path{ARGUS_MODEL_PATH}
+or defaults to \path{models/best_model.joblib}. It must contain a supported
+format version and a valid selected model (\texttt{hmm} or \texttt{dbscan}) with
+its fitted detector, which carries its own preprocessing. Missing, malformed, or
+older artifacts fail with an explanatory message.
+
+\section{Scanning workflow}
+On a request the service collects recent Sysmon records and a short kernel ETW
+capture (two seconds by default, attempting the network provider), normalizes
+them, tracks lifetimes, groups traces under the requested limits, encodes each
+trace with the loaded representation, scores it, and reattaches process
+metadata. No parameter or threshold changes during the request. Collector
+status is returned so that missing providers or reached limits are visible.
+
+The single endpoint \texttt{GET /api/v1/scan} accepts the four bounded
+parameters of Table~\ref{tab:api}. A request is issued with, for example,
+\texttt{curl http://127.0.0.1:8000/api/v1/scan}, or with explicit bounds such as
+\texttt{?max\_events=5000\&min\_events=5\&etw\_capture\_seconds=5}.
+
+\section{Response structure and process-level results}
+The response is a JSON object with host, extraction, pipeline, model, summary,
+and per-process fields:
+\begin{verbatim}
+{
+  "host":      { "hostname": "...", "platform": "..." },
+  "extraction":{ "sysmon": { ... }, "etw": { ... } },
+  "pipeline":  { "raw_events_read": N, "normalized_events": N,
+                 "processes_grouped": N, "min_events": N },
+  "model":     { "artifact_path": "...", "selection_reason": "...",
+                 "avg_latency_ms": X },
+  "summary":   { "total_processes": N, "anomalous_processes": N,
+                 "benign_processes": N, "any_malware": true|false },
+  "processes": [
+    { "pid": N, "process_name": "...", "process_path": "...",
+      "parent_pid": N, "parent_name": "...",
+      "parent_process_start_time": "...",
+      "process_start_time": "...", "num_events": N,
+      "sequence_length": N, "anomaly_score": X,
+      "prediction": 0|1, "verdict": "benign"|"malware" }
+  ]
+}
+\end{verbatim}
+[PLACEHOLDER: exact values and process names from a real capture must be filled
+in from an actual run; the schema above follows the implementation and no
+values are invented here.]
+
+Each element of \texttt{processes} describes one resolved lifetime. The score is
+continuous (length-normalized negative log likelihood for the HMM, distance to
+the nearest core for DBSCAN), the prediction is binary, and the verdict string
+labels that prediction. It is an anomaly verdict, not forensic confirmation.
+Metadata exists to make the decision traceable to an execution.
+
+\section{Example execution workflow}
+The analyst starts the service on a Windows host, confirms that the artifact
+was loaded, and issues a scan while performing a known workload. The response
+shows how many raw events were read, normalized, and grouped. The analyst sorts
+\texttt{processes} by \texttt{anomaly\_score}, inspects the top entries with
+their parent information, and, if a collector reports an error or a limit,
+increases \path{max_events} or shortens the ETW window and repeats the scan.
+
+\section{Screenshot placeholders}
+Figure~\ref{fig:screenshots} reserves space for the four screenshots that must
+be captured on a Windows host before submission. No screenshot is fabricated.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[font=\scriptsize]
+\foreach \x/\y/\t in {0/0/{Windows telemetry collection}, 5.2/0/{Argus application startup},
+                     0/-2.0/{API documentation / response}, 5.2/-2.0/{Example anomaly results}}
+  \draw[rounded corners=2pt, fill=black!3] (\x,\y) rectangle ++(4.8,-1.5)
+     node[midway, align=center] {[PLACEHOLDER: screenshot]\\\t};
+\end{tikzpicture}
+\caption{Placeholders for the required screenshots: telemetry collection,
+application execution, API documentation or response, and example detection
+results.}
+\label{fig:screenshots}
+\end{figure}
+
+% ---------------------------------------------------------------------------
+% Chapter 8
+% ---------------------------------------------------------------------------
+\chapter{Conclusion and Future Improvements}
+\label{ch:conclusion}
+
+This project implemented \argus, a Windows host-based behavioral anomaly
+detection system: Sysmon/ETW collection, CAPEv2 report ingestion, normalization
+into 13 canonical types, lifetime resolution with PID-reuse handling and
+ancestry, bounded ordered traces, a semi-supervised categorical HMM, an
+unsupervised DBSCAN detector over event rates and TF-IDF bigrams, a training
+entry point that partitions by session and report, compares both detectors on
+the same held-out set, and exports the better artifact, and a FastAPI service
+that loads it and scans the local host on demand with process-level results.
+
+The main achievements are the end-to-end coherence of the pipeline and its
+label discipline: both sources and both detectors meet at one trace
+representation; identity is resolved before modeling; DBSCAN never receives
+labels; and HMM parameters are fitted only on benign sequences even when
+malware traces calibrate the threshold. The artifact boundary makes the
+deployed decision reproducible.
+
+The two paradigms answer different questions. The HMM models order and assigns
+a likelihood to a whole trace, but depends heavily on threshold choice. DBSCAN
+models composition and local transitions and is easy to fit without labels, but
+its radius controls a trade-off and its reference set grows with the data.
+DBSCAN led on F1; the HMM was more sensitive to calibration.
+
+Across the recorded configurations DBSCAN reached 99.20--99.92\% recall with
+10.18--22.09\% FPR, while the HMM ranged from 0.94--1.25\% recall under
+benign-only calibration to 97.31\% with labeled calibration and 98.53\% in the
+later notebook run whose benign snapshot differed. Because the benchmark is
+overwhelmingly positive, the classes use different instrumentation, and the
+test set also selects the exported model, these support an offline
+operating-point comparison, not deployable accuracy.
+
+Limitations remain: no live Windows validation, no matched instrumentation, no
+cross-process context, report-inherited labels, a benign reference small
+relative to malware, a fixed DBSCAN radius, and a much shorter observation
+window at scan time than at training.
+
+Future evaluation should collect more clean hosts under a stable sensor
+configuration, obtain matched instrumentation for both labels, and report errors
+by host, workload, and family. An ablation could compare global, per-lifetime,
+and ancestry-aware representations on identical recordings and disjoint
+partitions. Group-aware uncertainty estimates and false alarms per host-hour
+would improve threshold selection, and an ancestry-aware detector remains a
+separate research direction. Engineering extensions include calibrating
+$\epsilon$ from a held-out benign sweep, exposing the per-family breakdown in
+the API, and packaging the scanner as a Windows service.
+
+In closing, \argus\ shows that identity resolution is a productive first step
+for Windows behavioral detection and that two learning paradigms can be compared
+honestly on the same representation. Its results are a measured starting point;
+matched-source data, a direct grouping ablation, and independent Windows
+validation are needed to know how well they transfer to deployment.
+
+% ---------------------------------------------------------------------------
+% References (preserved from the source paper)
+% ---------------------------------------------------------------------------
+{\let\chapter\section
+\footnotesize
+\begin{thebibliography}{00}
+\bibitem{winmet}
+R. Raducu, A. Villagrasa-Labrador, R. J. Rodr{\'i}guez, and P. {\'A}lvarez, \textquotedblleft WinMET dataset,\textquotedblright{} Zenodo, 2025, doi: \href{https://doi.org/10.5281/zenodo.12647555}{10.5281/zenodo.12647555}.
+\bibitem{radar}
+J. Ispahany, O. B. Deho, M. R. Islam, M. A. Khan, and M. Z. Islam, \textquotedblleft RADAR: A Realistic Dataset for Advancing Ransomware Detection and Mitigation Strategies,\textquotedblright{} 2024, doi: \href{https://doi.org/10.5281/zenodo.14542547}{10.5281/zenodo.14542547}.
+\bibitem{sysmon}
+Microsoft, \textquotedblleft Sysmon,\textquotedblright{} \emph{Microsoft Sysinternals}. [Online]. Available: \url{https://learn.microsoft.com/en-us/sysinternals/downloads/sysmon}
+\bibitem{etw}
+Microsoft, \textquotedblleft About event tracing,\textquotedblright{} \emph{Windows Win32 documentation}. [Online]. Available: \url{https://learn.microsoft.com/en-us/windows/win32/etw/about-event-tracing}
+\bibitem{cape}
+CAPE Sandbox, \textquotedblleft Processing modules,\textquotedblright{} \emph{CAPE Sandbox Documentation}. [Online]. Available: \url{https://capev2.readthedocs.io/en/latest/customization/processing.html}
+\bibitem{rabiner}
+L. R. Rabiner, \textquotedblleft A tutorial on hidden Markov models and selected applications in speech recognition,\textquotedblright{} \emph{Proc. IEEE}, vol. 77, no. 2, pp. 257--286, 1989, doi: \href{https://doi.org/10.1109/5.18626}{10.1109/5.18626}.
+\bibitem{ester}
+M. Ester, H.-P. Kriegel, J. Sander, and X. Xu, \textquotedblleft A density-based algorithm for discovering clusters in large spatial databases with noise,\textquotedblright{} in \emph{Proc. 2nd Int. Conf. Knowledge Discovery and Data Mining}, 1996, pp. 226--231. [Online]. Available: \url{https://cdn.aaai.org/KDD/1996/KDD96-037.pdf}
+\end{thebibliography}
+}
+
+\end{document}
