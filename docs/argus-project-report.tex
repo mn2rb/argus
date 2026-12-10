@@ -1528,32 +1528,6 @@ The desktop app is a separate executable from the Python backend. The backend
 must remain on loopback (\texttt{127.0.0.1:8000}); the app starts it
 automatically and waits for its \texttt{/health} endpoint.
 
-\subsection{Install and configure Sysmon}
-
-Sysmon is the primary event source. Install it once from an elevated PowerShell
-prompt. The repository ships a capture-oriented configuration at
-\path{configs/sysmon-argus.xml}; it enables the event classes that Argus maps to
-its canonical vocabulary.
-
-\begin{verbatim}
-$url = "https://download.sysinternals.com/files/Sysmon.zip"
-New-Item -ItemType Directory -Force -Path C:\Sysmon | Out-Null
-Invoke-WebRequest $url -OutFile Sysmon.zip -UseBasicParsing
-Expand-Archive Sysmon.zip -DestinationPath C:\Sysmon -Force
-Unblock-File C:\Sysmon\Sysmon64.exe
-C:\Sysmon\Sysmon64.exe -accepteula -i C:\argus\configs\sysmon-argus.xml
-Get-Service Sysmon64
-Get-WinEvent -LogName Microsoft-Windows-Sysmon/Operational -MaxEvents 3
-\end{verbatim}
-
-The service should report \texttt{Running}, and the event query should return
-recent records. The supplied configuration enables high-volume classes such as
-\texttt{ImageLoad} and \texttt{FileCreate}; it is intended for controlled
-captures on a test host. Add local exclusions before leaving Sysmon installed
-permanently. To later update the configuration, run
-\texttt{Sysmon64.exe -c} \path{C:\argus\configs\sysmon-argus.xml}. To stop or remove the
-service, use \texttt{Sysmon64.exe -u} from the same elevated prompt.
-
 \subsection{Install Python and pywin32}
 
 Install a 64-bit Python 3.10 or newer build and enable \emph{Add Python to PATH}
@@ -1601,6 +1575,33 @@ older artifacts make the backend fail at startup and should be re-exported.
 Dependencies are split by purpose: \path{requirements.txt} is the normal
 backend, \path{requirements-cuda.txt} adds optional PyTorch/CUDA training, and
 \path{requirements-dev.txt} adds the test tools.
+
+\subsection{Install and configure Sysmon}
+
+With the repository in place, Sysmon can use its shipped configuration. Sysmon
+is the primary event source. Install it once from an elevated PowerShell
+prompt. The repository ships a capture-oriented configuration at
+\path{configs/sysmon-argus.xml}; it enables the event classes that Argus maps to
+its canonical vocabulary.
+
+\begin{verbatim}
+$url = "https://download.sysinternals.com/files/Sysmon.zip"
+New-Item -ItemType Directory -Force -Path C:\Sysmon | Out-Null
+Invoke-WebRequest $url -OutFile Sysmon.zip -UseBasicParsing
+Expand-Archive Sysmon.zip -DestinationPath C:\Sysmon -Force
+Unblock-File C:\Sysmon\Sysmon64.exe
+C:\Sysmon\Sysmon64.exe -accepteula -i C:\argus\configs\sysmon-argus.xml
+Get-Service Sysmon64
+Get-WinEvent -LogName Microsoft-Windows-Sysmon/Operational -MaxEvents 3
+\end{verbatim}
+
+The service should report \texttt{Running}, and the event query should return
+recent records. The supplied configuration enables high-volume classes such as
+\texttt{ImageLoad} and \texttt{FileCreate}; it is intended for controlled
+captures on a test host. Add local exclusions before leaving Sysmon installed
+permanently. To later update the configuration, run
+\texttt{Sysmon64.exe -c} \path{C:\argus\configs\sysmon-argus.xml}. To stop or remove the
+service, use \texttt{Sysmon64.exe -u} from the same elevated prompt.
 
 \subsection{Launch the desktop application}
 
