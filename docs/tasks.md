@@ -26,6 +26,8 @@ uses `/health` for reachability and records scan history locally.
   scikit-learn version used to export the artifact.
 - [x] Select the exported model on a separate validation split instead of the
   locked test set.
+- [x] Rebuild Figure 3.1, correct the Windows setup commands, and replace the
+  unexplained 67/167 alarm count.
 
 ## Release checklist
 

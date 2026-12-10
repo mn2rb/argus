@@ -25,7 +25,7 @@ def train_and_compare(
     malware_calibration: list[ProcessInstance] | None = None,
     selection_instances: list[ProcessInstance] | None = None,
 ) -> dict[str, Any] | tuple[dict[str, Any], dict[str, Any]]:
-    """Fit both detectors on reference traces and score the same held-out traces."""
+    """Fit both detectors, score selection for model choice, and score test for reporting."""
     # 1. Semi-Supervised Categorical HMM (uses labeled benign train + labeled benign val)
     if not benign_val:
         raise ValueError("HMM calibration requires benign validation traces.")
