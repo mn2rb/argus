@@ -9,9 +9,9 @@ FastAPI backend, shows scan results, and exports PDF/CSV reports on the PC.
 - **Backend (Python, sibling repo `argus/`):** FastAPI server (`main.py`) on
   `http://127.0.0.1:8000`. Reads Sysmon + ETW telemetry, groups events by process
   lifetime, scores each process with an HMM or DBSCAN detector.
-  Endpoint: `GET /api/v1/scan`
+  Endpoints: `POST /api/v1/scan` (preferred), `GET /api/v1/scan` (deprecated), `GET /health`
 - **Frontend (this app, Flutter):** Calls the backend, displays predictions,
-  supports scan history and report export.
+  supports persistent scan history, optional auto-scan, and PDF/CSV report export.
 
 ## Prerequisites
 
@@ -37,9 +37,9 @@ installs missing packages from `requirements.txt` into that interpreter's
 global environment. Python must already be installed; internet access and
 permission to install packages may be required.
 
-The trained `models/best_model.joblib` artifact is required to start the backend
-and is not included in the repository. Prepare the training data and export the
-model before using **Start backend** in the app.
+The trained `models/best_model.joblib` artifact is required to start the
+backend. A reference artifact is committed for development; export a model from
+your own data before production use.
 
 For live scanning the backend also needs Windows with Sysmon + ETW and an
 Administrator terminal (kernel ETW). Model training can be done ahead of time
@@ -98,7 +98,7 @@ FastAPI server for real scans.
 4. **History** — past scans stored locally; tap one to re-view its results.
 5. **Settings** — backend URL, scan parameters
    (`max_events`, `min_events`, `max_events_per_process`, `etw_capture_seconds`),
-   report folder, auto-scan interval, mock mode, and a **Start backend** button
+   report folder, auto-scan interval (`0` disables it), mock mode, and a **Start backend** button
    that launches `python main.py` from a configured path and reports startup
    errors if the API does not become ready. With no saved path, the app defaults
    to `../main.py` (the backend root next to the Flutter `app/` directory).
@@ -107,12 +107,12 @@ FastAPI server for real scans.
 
 From the **Results** screen, press **Export** and choose **PDF** or **CSV**.
 
-- Default folder: `Documents/ArgusReports` (configurable in Settings and via the
-  folder picker in the export dialog)
+- Default folder: `Documents/ArgusReports`; the folder configured in Settings is
+  used when set, and the export dialog can override it for one export
 - File name: `argus_report_YYYY-MM-DD_HH-mm.<ext>`
 - Contents: scan timestamp, host & collector info, detector name + threshold,
-  event/process counts, full process table, highlighted flagged section, and the
-  triage disclaimer:
+  event/process counts, a multi-page process table, highlighted flagged rows, and
+  the triage disclaimer:
   > Scores indicate deviation from a learned benign model and support triage;
   > they do not prove malicious behavior.
 
@@ -143,7 +143,7 @@ lib/
   theme.dart           # dark theme + color tokens
   models/              # scan_response, process_result, scan_history, settings
   services/
-    api_service.dart   # GET /api/v1/scan client
+    api_service.dart   # POST /api/v1/scan + GET /health client
     report_service.dart# PDF + CSV export
     storage_service.dart# local history (JSON) + settings (shared_prefs)
     backend_service.dart# spawns python main.py

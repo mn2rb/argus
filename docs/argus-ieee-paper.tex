@@ -22,7 +22,7 @@
 \maketitle
 
 \begin{abstract}
-Windows event telemetry interleaves observations from concurrently executing processes and varies with workload, configuration, and instrumentation. Argus resolves observations to process lifetimes and constructs ordered behavioral traces for scoring. We describe its acquisition, normalization, identity resolution, and feature construction, with particular attention to PID reuse and the separation of process metadata from detector inputs. Two detectors use the same lifetime representation: a categorical hidden Markov model scores ordered observations, and a density-based detector scores scaled event rates and adjacent-pair features. In an offline evaluation on 91,736 process traces from 2,716 held-out CAPEv2 malware reports and 86 benign traces from two Windows sessions, the detectors achieved malware-label recall of 97.31\% and 99.92\%, respectively, with 8 and 19 benign false alarms. The test uses report-derived labels and different collection sources for the two classes. It establishes an offline operating-point comparison and motivates evaluation with matched instrumentation, held-out hosts, and a separately locked test set.
+Windows event telemetry interleaves observations from concurrently executing processes and varies with workload, configuration, and instrumentation. Argus resolves observations to process lifetimes and constructs ordered behavioral traces for scoring. We describe its acquisition, normalization, identity resolution, and feature construction, with particular attention to PID reuse and the separation of process metadata from detector inputs. Two detectors use the same lifetime representation: a categorical hidden Markov model scores ordered observations, and a density-based detector scores scaled event rates and adjacent-pair features. In the original WinMET-only offline evaluation on 91,736 process traces from 2,716 held-out CAPEv2 malware reports and 86 benign traces from two Windows sessions, the detectors achieved malware-label recall of 97.31\% and 99.92\%, respectively, with 8 and 19 benign false alarms. The test uses report-derived labels and different collection sources for the two classes. It establishes an offline operating-point comparison and motivates evaluation with matched instrumentation, held-out hosts, and a separately locked test set.
 \end{abstract}
 
 \begin{IEEEkeywords}
@@ -234,9 +234,10 @@ activity from other executables observed in the same capture.
 
 Each CSV contributes one session in the same compressed
 \path{.argus-v1.json.gz} format as the other training inputs. The
-import produced one goodware session with 1,090 sequences under
-\path{dataset/data/benign} and 62 ransomware sessions with 978
-sequences under \path{dataset/data/malware}. The ransomware report
+import produced one goodware session with 1,090 stored sequences
+(1,086 usable traces) under \path{dataset/data/benign} and 62 ransomware
+sessions with 978 stored sequences (953 usable traces) under
+\path{dataset/data/malware}. The ransomware report
 IDs use a RADAR prefix and the sample SHA-256. The importer skips
 a sample if its hash already identifies a report in either output
 folder. Training discovers the imported reports in its default
@@ -1167,13 +1168,14 @@ DBSCAN achieved the highest F1 and was exported by both experiment
 runs. The twelve-state HMM produced the fewest benign alarms.
 
 \subsection{Notebook Evaluation After Preprocessing}
-The current benign corpus includes 729 traces from 14 local
-Windows sessions and 1,086 traces from one RADAR goodware
-session. Table~\ref{tab:cleaned-benign} counts events after
-canonical filtering and trace clipping, before length-outlier trimming
-and the HMM repeat cap. After lifecycle-only filtering, the malware
-corpus contains 112,236 traces from 3,454 reports. The notebook run
-uses 21,569 malware traces for calibration and 90,667 for testing.
+The checked-out benign corpus includes 11,738 traces from 109 local
+Windows sessions and 1,086 traces from one RADAR goodware session
+(110 sessions and 12,824 traces in total). Table~\ref{tab:cleaned-benign}
+counts events after canonical filtering and trace clipping, before
+length-outlier trimming and the HMM repeat cap. After lifecycle-only
+filtering, the malware corpus contains 112,236 traces from 3,454 usable
+reports. The notebook run uses 21,569 malware traces for calibration and
+90,667 for testing.
 
 \begin{table}[!t]
 \caption{Current Benign Corpus Before Fit-Split Outlier Trimming}
@@ -1183,10 +1185,10 @@ uses 21,569 malware traces for calibration and 90,667 for testing.
 \toprule
 Partition & Sessions & Traces & Events \\
 \midrule
-Fit & 9 & 1,493 & 186,091 \\
-Calibration & 3 & 155 & 67,032 \\
-Test & 3 & 167 & 57,544 \\
-\textbf{Total} & \textbf{15} & \textbf{1,815} & \textbf{310,667} \\
+Fit & 66 & 8,096 & 2,788,693 \\
+Calibration & 22 & 2,370 & 900,681 \\
+Test & 22 & 2,358 & 905,737 \\
+\textbf{Total} & \textbf{110} & \textbf{12,824} & \textbf{4,595,111} \\
 \bottomrule
 \end{tabular}
 \end{table}
@@ -1194,12 +1196,12 @@ Test & 3 & 167 & 57,544 \\
 The notebook run removes unusually long traces from the benign
 fit partition. It estimates the upper Tukey fence \(Q_3+1.5\,\mathrm{IQR}\)
 on \(\log(1+L)\), where \(L\) is the retained event count. The
-observed fence corresponds to 1,083.5 events and removes 49 traces,
-leaving 1,444 fit sequences and 41,535 encoded HMM observations.
-The 155 benign calibration traces remain available for threshold
-calibration and are included in the DBSCAN reference pool of
-1,599 vectors. Test traces retain their original lengths after
-the standard per-trace cap.
+observed fence corresponds to 38,334.3 events and removes no traces
+on this snapshot, leaving 8,096 fit sequences and 1,073,542 encoded HMM
+observations. The 2,370 benign calibration traces remain available for
+threshold calibration and are included in the DBSCAN reference pool of
+10,466 vectors together with the trimmed fit traces. Test traces retain
+their original lengths after the standard per-trace cap.
 
 \begin{table}[!t]
 \caption{Held-Out Notebook Results After Preprocessing}
@@ -1209,22 +1211,21 @@ the standard per-trace cap.
 \toprule
 Detector & Recall & Benign alarms & F1 \\
 \midrule
-HMM, 12 states & 97.51\% & 759/3,226 & 0.9832 \\
-DBSCAN & 99.33\% & 17/167 & 0.9966 \\
+HMM, 12 states & 96.96\% & 89/2,358 & 0.9841 \\
+DBSCAN & 99.39\% & 53/2,358 & 0.9967 \\
 \bottomrule
 \end{tabular}
 \end{table}
 
 The notebook comparison fixes the HMM at 12 states for 50 epochs.
 Table~\ref{tab:notebook-results} reports the resulting operating
-points. The HMM row comes from a later HMM notebook run whose benign
-test partition contained 3,226 traces, whereas the DBSCAN row uses
-the 167-trace partition of Table~\ref{tab:cleaned-benign}. The two
-rows therefore come from different benign snapshots. Their alarm
-denominators differ, and the table is not a same-corpus detector
-comparison. The input corpus, filtering, and partitions also differ
-from those of the earlier sweep, so the table cannot isolate the
-effect of length trimming.
+points on the same 2,358-trace benign test partition and the same
+90,667-trace malware test partition, so the two rows can be compared
+directly. The committed reference artifact records HMM \(0.9803\) and DBSCAN
+\(0.9967\) from a separate default search run; the notebook HMM fixes 12 states
+and is not that search. The input corpus, filtering, and partitions still differ from
+those of the earlier sweep, so the table cannot isolate the effect of
+length trimming.
 
 \section{Threats to Validity and Future Work}
 \label{sec:validity}
@@ -1232,7 +1233,7 @@ Behavioral variation occurs when execution changes. A first run may load modules
 
 Here, benign and malware labels are strongly associated with Windows versus CAPEv2 instrumentation. The models can exploit that association through token coverage, repeated calls, trace boundaries, or event-pair frequencies. A trace from a malware report may represent a helper or system process. A rare clean program can be flagged when the benign reference lacks a similar trace. Process-level verdicts support triage. Confirming malicious behavior requires additional evidence.
 
-Both the final WinMET-only test and the combined-corpus sweep drew benign test traces from two sessions. Traces in the same report or session share environment and workload, so treating them as independent trials can understate uncertainty. The benchmark is overwhelmingly positive-label, and its F1 and precision cannot be transferred unchanged to a host with predominantly benign activity. For prevalence \(\rho\), expected alert precision under fixed error rates is
+The earlier WinMET-only test and the combined-corpus sweep drew benign test traces from two sessions; the checked-out E3 snapshot has 22 benign test sessions. Traces in the same report or session share environment and workload, so treating them as independent trials can understate uncertainty. The benchmark is overwhelmingly positive-label, and its F1 and precision cannot be transferred unchanged to a host with predominantly benign activity. For prevalence \(\rho\), expected alert precision under fixed error rates is
 \begin{equation}
 \frac{\rho\,\operatorname{Recall}}
 {\rho\,\operatorname{Recall}+(1-\rho)\operatorname{FPR}}.
@@ -1245,7 +1246,7 @@ Future evaluation should collect more clean hosts under a stable sensor configur
 \label{sec:deployment}
 Argus uses Python for data preparation and supervision of the Windows collectors, NumPy for HMM training and scoring, and scikit-learn for vectorization, scaling, density fitting, and nearest-core distances. Windows access uses the event log and ETW collection tools, including \texttt{logman}, PowerShell, and \texttt{tracerpt}. The optional pywin32 reader provides native event access. The project uses joblib artifacts and a FastAPI application served by Uvicorn.
 
-To reproduce the WinMET-only benchmark, export the original known-clean captures with \texttt{scripts.capture\_benign}, prepare the original WinMET subset with \texttt{scripts.prepare\_dataset}, and point \texttt{scripts.train} at those inputs with \path{--benign-dir} and \path{--malware-dir}. To reproduce the combined-corpus sweep, use the default training directories with the retained RADAR reports and pass \path{--hmm-states 2 4 6 8 10 12} for the expanded search. Re-creating the RADAR reports from source requires restoring the raw archives locally. Record the source revision, provider configuration, report and session identities for each split, package versions, trace limits, and detector settings. Model export writes \path{models/best_model.joblib} by default. The sweep used separate \path{--output} paths. The scanner loads the configured artifact at startup and honors the \path{ARGUS_MODEL_PATH} override.
+To reproduce the WinMET-only benchmark, export the original known-clean captures with \texttt{scripts.capture\_benign}, prepare the original WinMET subset with \texttt{scripts.prepare\_dataset}, and point \texttt{scripts.train} at those inputs with \path{--benign-dir} and \path{--malware-dir}. To reproduce the combined-corpus sweep, use the default training directories with the retained RADAR reports and pass \path{--hmm-states 2 4 6 8 10 12} for the expanded search. Re-creating the RADAR reports from source requires restoring the raw archives locally. Record the source revision, provider configuration, report and session identities for each split, package versions, trace limits, and detector settings; run \texttt{scripts.manifest\_dataset} to fingerprint the exact local corpus. Model export writes \path{models/best_model.joblib} by default. The sweep used separate \path{--output} paths. The scanner loads the configured artifact at startup and honors the \path{ARGUS_MODEL_PATH} override.
 
 The notebooks in \path{notebooks/} show the compact report as a
 DataFrame, expand and clean event rows, group them into process

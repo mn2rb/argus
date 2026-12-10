@@ -3,10 +3,27 @@
 ## Current state
 
 Offline data preparation, model comparison, export, and the local scan API
-are implemented. Mocked Windows captures have passed through training and
-export. Live Windows capture and detection quality remain unverified. The
-local WinMET collection supplies malware traces and has no verified benign
-reports. There is no validated release model yet.
+are implemented. Automated unit tests and CI now cover parsing, feature
+building, both detectors, metrics, artifact round trips, the health endpoint,
+and notebook output freshness. Live Windows capture and detection quality
+remain unverified. The local WinMET collection supplies malware traces and has
+no verified benign reports. There is no validated release model yet.
+
+The API exposes `POST /api/v1/scan` (plus a deprecated `GET` form) and
+`GET /health`; scans are serialized with a process-wide lock. The desktop app
+uses `/health` for reachability and records scan history locally.
+
+## Recently completed
+
+- [x] Execute notebook 01 end-to-end and fix its trace-length variable bug.
+- [x] Re-execute notebooks 02 and 03 so saved outputs match the checked-out data.
+- [x] Add pytest coverage and a CI workflow that runs Ruff and pytest.
+- [x] Add `/health`, scan locking, a POST scan endpoint, and file/registry ETW
+  collection on the live path.
+- [x] Persist scan history, honor the configured report folder, implement
+  auto-scan, and paginate PDF exports.
+- [x] Remove unconditional PyTorch from the base requirements and record the
+  scikit-learn version used to export the artifact.
 
 ## Release checklist
 
@@ -56,6 +73,8 @@ reports. There is no validated release model yet.
   Cover report parsing, label preservation, capture scoping, feature
   compatibility, artifact round trips, and endpoint responses. Run Windows
   integration checks for real Sysmon and ETW collection.
+  Unit/API tests now run on pull requests; Windows collector integration is
+  still missing.
   **Done when** relevant checks run on pull requests and release builds.
 
 - [ ] **Package and operate the Windows service**

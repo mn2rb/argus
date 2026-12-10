@@ -39,9 +39,10 @@ Training exports the highest-F1 detector with its fitted preprocessing to
 ## Scan a Windows host
 
 [main.py](../main.py) starts the local API and loads the exported artifact.
-`GET /api/v1/scan` collects Sysmon and ETW events, applies the shared
-normalization and process grouping, and scores each usable trace with the
-loaded detector. The response includes collector status and ranked anomaly
+`POST /api/v1/scan` (or the deprecated `GET /api/v1/scan`) collects Sysmon and
+ETW events, applies the shared normalization and process grouping, and scores
+each usable trace with the loaded detector. `GET /health` reports service and
+model readiness. The response includes collector status and ranked anomaly
 scores.
 
 See the [README](../README.md#run-argus) for commands and the

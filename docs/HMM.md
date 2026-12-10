@@ -2,7 +2,7 @@
 
 ## Why Semi-Supervised
 - **Labeled Benign Training Only**: Unlike DBSCAN (which clusters unlabeled data), the HMM requires a clean, **labeled benign training set** ($y = \text{benign}$) to learn the baseline state-transition matrix $A$ and observation-emission matrix $B$ of normal Windows processes.
-- **Labeled Benign Validation Thresholding**: Uses a separate held-out **labeled benign validation set** to calibrate the anomaly cutoff $\tau = P_{95}(\text{val\_scores})$.
+- **Labeled Threshold Calibration**: Uses a separate held-out benign calibration set plus, when available, labeled malware calibration traces. The default trainer selects the cutoff that maximizes balanced accuracy ($\tfrac12(\mathrm{TPR}+\mathrm{TNR})$); `--hmm-percentile 95` switches to the 95th percentile of benign scores.
 
 ## Features & How Data Is Fed (`preprocessing/hmm_sequences.py`)
 The HMM **does not receive aggregated counts or fixed-length feature vectors**. It is fed **variable-length, time-ordered categorical event sequences** per process instance `(session_id, source_pid, process_start_time)`:

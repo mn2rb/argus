@@ -22,7 +22,7 @@ class AppSettings {
     this.etwCaptureSeconds = 2.0,
     this.reportFolder = _defaultReportFolder,
     this.autoScan = false,
-    this.autoScanMinutes = 15,
+    this.autoScanMinutes = 0,
     this.backendPythonPath,
     this.mockMode = false,
   });
@@ -35,7 +35,7 @@ class AppSettings {
         etwCaptureSeconds: (json['etw_capture_seconds'] as num? ?? 2.0).toDouble(),
         reportFolder: json['report_folder'] as String? ?? _defaultReportFolder,
         autoScan: json['auto_scan'] as bool? ?? false,
-        autoScanMinutes: (json['auto_scan_minutes'] as num? ?? 15).toInt(),
+        autoScanMinutes: (json['auto_scan_minutes'] as num? ?? 0).toInt(),
         backendPythonPath: json['backend_python_path'] as String?,
         mockMode: json['mock_mode'] as bool? ?? false,
       );

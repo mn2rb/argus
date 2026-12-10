@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:http/http.dart' as http;
@@ -71,6 +72,8 @@ class Shell extends ConsumerStatefulWidget {
 class _ShellState extends ConsumerState<Shell> {
   AppScreen _selected = AppScreen.dashboard;
   bool _backendInitialized = false;
+  Timer? _autoScanTimer;
+  DateTime? _lastAutoScanAt;
 
   @override
   void initState() {
@@ -80,6 +83,31 @@ class _ShellState extends ConsumerState<Shell> {
     // set to the `argus/` folder so `models/best_model.joblib` and `.env`
     // resolve correctly.
     WidgetsBinding.instance.addPostFrameCallback((_) => _initializeBackend());
+    _autoScanTimer = Timer.periodic(
+      const Duration(seconds: 30),
+      (_) => _runAutoScanIfDue(),
+    );
+  }
+
+  @override
+  void dispose() {
+    _autoScanTimer?.cancel();
+    super.dispose();
+  }
+
+  void _runAutoScanIfDue() {
+    if (!_backendInitialized || !mounted) return;
+    final settings = ref.read(settingsProvider);
+    if (settings.autoScanMinutes <= 0) return;
+    if (ref.read(scanProvider).status == ScanStatus.running) return;
+    final now = DateTime.now();
+    final last = _lastAutoScanAt;
+    if (last != null &&
+        now.difference(last) < Duration(minutes: settings.autoScanMinutes)) {
+      return;
+    }
+    _lastAutoScanAt = now;
+    ref.read(scanProvider.notifier).scan(settings);
   }
 
   /// Starts the local Argus backend (python main.py) and triggers a scan.
@@ -123,6 +151,7 @@ class _ShellState extends ConsumerState<Shell> {
 
     if (mounted) {
       ScaffoldMessenger.of(context).hideCurrentSnackBar();
+      _lastAutoScanAt = DateTime.now();
       ref.read(scanProvider.notifier).scan(settings);
     }
   }

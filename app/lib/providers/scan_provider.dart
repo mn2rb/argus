@@ -4,8 +4,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:http/http.dart' as http;
 
 import '../services/api_service.dart';
+import '../models/scan_history.dart';
 import '../models/scan_response.dart';
 import '../models/settings.dart';
+import 'history_provider.dart';
 
 /// State of a scan operation.
 enum ScanStatus { idle, running, success, error, cancelled }
@@ -45,10 +47,11 @@ class ScanState {
 /// Notifier for scan status.
 class ScanNotifier extends StateNotifier<ScanState> {
   final ApiService api;
+  final Future<void> Function(ScanResponse scan)? onScanComplete;
   Timer? _pollTimer;
   Completer<void>? _activeScanAbort;
 
-  ScanNotifier(this.api) : super(ScanState());
+  ScanNotifier(this.api, {this.onScanComplete}) : super(ScanState());
 
   Future<void> checkReachability() async {
     state = state.copyWith(backendReachable: await api.isReachable());
@@ -77,6 +80,11 @@ class ScanNotifier extends StateNotifier<ScanState> {
         scan: result,
         backendReachable: true,
       );
+      try {
+        await onScanComplete?.call(result);
+      } catch (_) {
+        // History persistence must never turn a successful scan into a failure.
+      }
     } on http.RequestAbortedException {
       if (!identical(_activeScanAbort, abort)) return;
       _activeScanAbort = null;
@@ -217,5 +225,20 @@ final apiServiceProvider = Provider<ApiService>((ref) {
 });
 
 final scanProvider = StateNotifierProvider<ScanNotifier, ScanState>((ref) {
-  return ScanNotifier(ref.read(apiServiceProvider));
+  // Watch the API provider so a settings change (backend URL, event limits)
+  // rebuilds the notifier with the new configuration.
+  final api = ref.watch(apiServiceProvider);
+  return ScanNotifier(
+    api,
+    onScanComplete: (scan) async {
+      final now = DateTime.now();
+      await ref.read(historySaverProvider).save(
+        ScanHistoryEntry(
+          id: now.microsecondsSinceEpoch.toString(),
+          scannedAt: now,
+          response: scan,
+        ),
+      );
+    },
+  );
 });

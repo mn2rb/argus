@@ -73,6 +73,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       backendPythonPath: _backendPathCtrl.text.trim().isEmpty
           ? null
           : _backendPathCtrl.text.trim(),
+      autoScan:
+          (int.tryParse(_autoScanCtrl.text) ?? settings.autoScanMinutes) > 0,
       autoScanMinutes:
           int.tryParse(_autoScanCtrl.text) ?? settings.autoScanMinutes,
     );
