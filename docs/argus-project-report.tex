@@ -902,7 +902,7 @@ only one that never receives labels.
 \emph{Purpose:} produce one deployable detector. \emph{Input:} benign and
 malware traces from the configured directories. \emph{Processing:} require at
 least four usable benign sessions and at least three usable malware reports
-(two with \texttt{--hmm-percentile}), reject overlapping report IDs, build the
+(two with \verb|--hmm-percentile|), reject overlapping report IDs, build the
 fit, calibration, selection, and test partitions, optionally reserve malware
 calibration traces, select the HMM state count, calibrate the threshold
 (percentile or balanced accuracy, ties to the higher cutoff), fit DBSCAN on the
@@ -1110,7 +1110,7 @@ traces, then the threshold is calibrated: the 95th percentile of benign scores,
 or the threshold maximizing $\tfrac12(\mathrm{TPR}+\mathrm{TNR})$ on labeled
 benign and malware calibration scores (ties favor the higher cutoff). The
 default training command uses the labeled rule when at least two malware reports
-exist, and the percentile rule otherwise or with \texttt{--hmm-percentile}.
+exist, and the percentile rule otherwise or with \verb|--hmm-percentile|.
 Malware labels never enter the fitting of $(\pi,A,B)$.
 
 DBSCAN uses Euclidean distance with $\epsilon=3.5$ and
@@ -1146,7 +1146,7 @@ notebook results used the CPU path. The reported runs used a Windows host with
   threshold calibration and evaluation\\
   live scanner inference};
 \node[lane, fill=orange!8, anchor=north west] (g) at (8.3,0) {%
-  \textbf{Accelerated on the GPU with \texttt{--cuda}}\\
+  \textbf{Accelerated on the GPU with \texttt{-\/-cuda}}\\
   HMM batched forward--backward expectations\\
   DBSCAN radius-neighbor graph\\[5pt]
   \emph{Exported artifacts store NumPy arrays, so the scanner loads them without PyTorch.}};
@@ -1528,9 +1528,58 @@ The desktop app is a separate executable from the Python backend. The backend
 must remain on loopback (\texttt{127.0.0.1:8000}); the app starts it
 automatically and waits for its \texttt{/health} endpoint.
 
+\subsection{Install Python and pywin32}
+
+Install a 64-bit Python 3.10 or newer build and enable \emph{Add Python to PATH}
+in the installer. Then install the Windows event-log binding used to read the
+Sysmon channel:
+
+\begin{verbatim}
+python --version
+python -m pip install --upgrade pip
+python -m pip install pywin32
+python -c "import win32evtlog; print(win32evtlog.__name__)"
+\end{verbatim}
+
+The final command must print \texttt{win32evtlog}. If it fails, reinstall
+the binding with:
+\begin{verbatim}
+python -m pip install --force-reinstall pywin32
+\end{verbatim}
+The desktop client can also install \path{requirements.txt} on first launch, and
+that file includes \texttt{pywin32} on Windows, but installing it first lets the
+backend read Sysmon immediately. Python itself is never installed by the app.
+
+\subsection{Get the repository and the model}
+
+Clone the repository to a path without spaces if possible, then install the
+backend dependencies once:
+
+\begin{verbatim}
+git clone https://github.com/mn2rb/argus.git C:\argus
+cd C:\argus
+python -m pip install -r requirements.txt
+\end{verbatim}
+
+If Git is not installed, download the repository ZIP from GitHub, extract it to
+\path{C:\argus}, and run the same \texttt{pip} command from that folder. If
+\texttt{python} is not on \texttt{PATH} but the Windows launcher is installed,
+substitute \texttt{py -3} for \texttt{python} in all commands on this page. Use
+the same interpreter that the desktop app selects.
+
+The repository includes a reference artifact at
+\path{models/best_model.joblib}. For a model trained on your own data, prepare
+the corpus and run \texttt{python -m scripts.train}; the trainer writes the
+artifact to the same path. The artifact must use the supported format version;
+older artifacts make the backend fail at startup and should be re-exported.
+Dependencies are split by purpose: \path{requirements.txt} is the normal
+backend, \path{requirements-cuda.txt} adds optional PyTorch/CUDA training, and
+\path{requirements-dev.txt} adds the test tools.
+
 \subsection{Install and configure Sysmon}
 
-Sysmon is the primary event source. Install it once from an elevated PowerShell
+With the repository in place, Sysmon can use its shipped configuration. Sysmon
+is the primary event source. Install it once from an elevated PowerShell
 prompt. The repository ships a capture-oriented configuration at
 \path{configs/sysmon-argus.xml}; it enables the event classes that Argus maps to
 its canonical vocabulary.
@@ -1553,48 +1602,6 @@ captures on a test host. Add local exclusions before leaving Sysmon installed
 permanently. To later update the configuration, run
 \texttt{Sysmon64.exe -c} \path{C:\argus\configs\sysmon-argus.xml}. To stop or remove the
 service, use \texttt{Sysmon64.exe -u} from the same elevated prompt.
-
-\subsection{Install Python and pywin32}
-
-Install a 64-bit Python 3.10 or newer build and enable \emph{Add Python to PATH}
-in the installer. Then install the Windows event-log binding used to read the
-Sysmon channel:
-
-\begin{verbatim}
-py -3 --version
-py -3 -m pip install --upgrade pip
-py -3 -m pip install pywin32
-py -3 -c "import win32evtlog; print('win32evtlog OK')"
-\end{verbatim}
-
-The final command must print \texttt{win32evtlog OK}. If it fails, reinstall
-the binding with \texttt{py -3 -m pip install --force-reinstall pywin32}. The
-desktop client can also install \path{requirements.txt} on first launch, and
-that file includes \texttt{pywin32} on Windows, but installing it first lets the
-backend read Sysmon immediately. Python itself is never installed by the app.
-
-\subsection{Get the repository and the model}
-
-Clone the repository to a path without spaces if possible, then install the
-backend dependencies once:
-
-\begin{verbatim}
-git clone https://github.com/mn2rb/argus.git C:\argus
-cd C:\argus
-py -3 -m pip install -r requirements.txt
-\end{verbatim}
-
-If Git is not installed, download the repository ZIP from GitHub, extract it to
-\path{C:\argus}, and run the same \texttt{pip} command from that folder.
-
-The repository includes a reference artifact at
-\path{models/best_model.joblib}. For a model trained on your own data, prepare
-the corpus and run \texttt{python -m scripts.train}; the trainer writes the
-artifact to the same path. The artifact must use the supported format version;
-older artifacts make the backend fail at startup and should be re-exported.
-Dependencies are split by purpose: \path{requirements.txt} is the normal
-backend, \path{requirements-cuda.txt} adds optional PyTorch/CUDA training, and
-\path{requirements-dev.txt} adds the test tools.
 
 \subsection{Launch the desktop application}
 
@@ -1681,7 +1688,7 @@ Sysmon status is \texttt{unavailable} & Sysmon is not installed or the
 service is stopped & Install Sysmon as above; run
 \texttt{Get-Service Sysmon64}. \\
 \texttt{No module named win32evtlog} & pywin32 is missing from the selected
-interpreter & \texttt{py -3 -m pip install pywin32}. \\
+interpreter & \verb|python -m pip install pywin32|. \\
 \texttt{logman start failed} & The backend is not elevated, or kernel ETW is
 blocked by policy & Run the app as Administrator; otherwise use Sysmon-only
 collection. \\
