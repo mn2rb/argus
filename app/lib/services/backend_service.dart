@@ -24,7 +24,7 @@ class _PythonPreparation {
 /// Launches the local Argus backend and waits until its API is ready.
 class BackendService {
   static const defaultMainScriptPath = '../main.py';
-  static const _apiReadyUrl = 'http://127.0.0.1:8000/openapi.json';
+  static const _apiReadyUrl = 'http://127.0.0.1:8000/health';
   static const _startupTimeout = Duration(seconds: 30);
   static const _requiredModules = [
     'fastapi',

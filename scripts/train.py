@@ -3,6 +3,7 @@
 import argparse
 from collections import defaultdict
 from datetime import datetime, timezone
+import hashlib
 import json
 import logging
 from pathlib import Path
@@ -20,6 +21,15 @@ from server.ml_service import resolve_model_path
 
 
 logger = logging.getLogger(__name__)
+
+
+def _session_fingerprint(instances) -> str:
+    """Stable identifier for the report/session set used by a training run."""
+    digest = hashlib.sha256()
+    for session in sorted({instance.session_id for instance in instances}):
+        digest.update(session.encode("utf-8"))
+        digest.update(b"\n")
+    return digest.hexdigest()
 
 
 def compact_reports(directory: Path, delete_originals: bool) -> None:
@@ -156,13 +166,27 @@ def main() -> None:
         "dbscan": report["Unsupervised_DBSCAN"]["f1_score"],
     }
     selected = max(f1, key=f1.__getitem__)
+    logger.warning(
+        "Model selection uses the held-out test set (F1 HMM %.4f, DBSCAN %.4f); "
+        "treat the exported benchmark as optimistic until a locked test split is used.",
+        f1["hmm"],
+        f1["dbscan"],
+    )
     path = save_model_artifact(
         {
             "selected_model": selected,
             "detector": detectors[selected],
             "selection_reason": "Highest held-out F1",
+            "selection_data": "held-out test set",
             "benchmark_f1": f1,
             "trained_at": datetime.now(timezone.utc).isoformat(),
+            "dataset": {
+                "benign_sessions": len(sessions),
+                "malware_sessions": len(malware_sessions),
+                "benign_fingerprint": _session_fingerprint(benign),
+                "malware_fingerprint": _session_fingerprint(malware),
+                "counts": report["counts"],
+            },
         },
         resolve_model_path(model_path=args.output),
     )

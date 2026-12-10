@@ -81,7 +81,7 @@ def import_reports(source: Path, output: Path) -> dict[str, Counter]:
                     if session in seen:
                         raise ValueError(f"duplicate RADAR sample {sample_hash}")
                     existing = (
-                        output / folder / (sample_hash + suffix)
+                        output / folder / (session + suffix)
                         for folder in ("benign", "malware")
                         for suffix in (".json", COMPACT_SUFFIX)
                     )

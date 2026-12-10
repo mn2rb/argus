@@ -2,13 +2,12 @@
 % Argus -- University Project Report (compact edition)
 % Derived from docs/argus-ieee-paper.tex. All technical claims, datasets,
 % configurations and numerical results are preserved from the source paper.
-% Placeholders that must be completed before submission are marked [PLACEHOLDER].
 % ============================================================================
 \documentclass[11pt,a4paper,oneside,openany]{report}
 
 \usepackage[T1]{fontenc}
 \usepackage{lmodern}
-\usepackage[margin=1.8cm]{geometry}
+\usepackage[margin=1.7cm]{geometry}
 \usepackage{amsmath,amssymb}
 \usepackage{booktabs}
 \usepackage{graphicx}
@@ -81,7 +80,7 @@ normalization, identity resolution, and feature construction, with attention to
 PID reuse and to the separation of process metadata from detector inputs. Two
 detectors use the same lifetime representation: a categorical hidden Markov
 model scores ordered observations, and a density-based detector scores scaled
-event rates and adjacent-pair features. In an offline evaluation on 91,736
+event rates and adjacent-pair features. In the original WinMET-only offline evaluation on 91,736
 process traces from 2,716 held-out CAPEv2 malware reports and 86 benign traces
 from two Windows sessions, the detectors achieved malware-label recall of
 97.31\% and 99.92\%, with 8 and 19 benign false alarms. The test uses
@@ -393,7 +392,7 @@ deduplicate, filter, and bound events into traces (FR7); persist them compactly
 select, and calibrate the HMM on benign sequences (FR10); fit the DBSCAN
 extractor and core set without labels (FR11); evaluate both detectors on the
 same held-out traces and export the best (FR12); load the artifact and expose
-\texttt{GET /api/v1/scan} (FR13); and return ranked process-level results with
+\texttt{POST /api/v1/scan} (FR13; a deprecated \texttt{GET} form remains for compatibility); and return ranked process-level results with
 metadata and collector status (FR14).
 
 Non-functional requirements follow from the domain. Live collection is
@@ -891,25 +890,30 @@ session split, optionally split malware for calibration, select the HMM state
 count, calibrate the threshold (percentile or balanced accuracy, ties to the
 higher cutoff), fit DBSCAN on the benign pool, score both on the shared test
 set, and export the higher-F1 detector with its selection reason and scores.
-\emph{Output:} a JSON metric report and a joblib artifact. \emph{Role:} turns
-the two paradigms into comparable operating points.
+\emph{Output:} a JSON metric report and a joblib artifact. New exports also
+record the session fingerprints of the benign and malware corpora and warn if
+the scikit-learn version differs from the runtime. Model selection currently
+uses the held-out test F1; the report treats those figures as optimistic until a
+separate validation split is used. \emph{Role:} turns the two paradigms into
+comparable operating points.
 
 \section{Model serialization and loading}
 \emph{Purpose:} move a fitted detector to the scanner. \emph{Input:} the
 artifact dictionary (selected model, fitted detector, selection reason,
-benchmark F1, timestamp). \emph{Processing:} add a format version, write to a
-temporary file with joblib compression, atomically replace the target; on load,
-check existence, keys, format version, and model type. The default path is
+benchmark F1, timestamp, corpus fingerprints, scikit-learn version).
+\emph{Processing:} add a format version, write to a temporary file with joblib
+compression, atomically replace the target; on load, check existence, keys,
+format version, and model type, and warn on a runtime/scikit-learn mismatch. The default path is
 \path{models/best_model.joblib}, overridable by \path{ARGUS_MODEL_PATH}.
 \emph{Output:} a validated in-memory artifact. \emph{Role:} the only interface
 between training and the live scanner.
 
 \section{FastAPI scanner implementation}
 \emph{Purpose:} expose the detector as a local service. \emph{Input:} HTTP
-requests to \texttt{GET /api/v1/scan}. \emph{Processing:} the app loads the
+requests to \texttt{POST /api/v1/scan} and health checks to \texttt{GET /health}. \emph{Processing:} the app loads the
 scanner service during lifespan startup; the endpoint accepts the four bounded
 parameters of Table~\ref{tab:api} and delegates to the service, answering 503
-when the service is not initialized. \emph{Output:} a JSON document with host,
+when the service is not initialized and 409 when another scan is running. \emph{Output:} a JSON document with host,
 extraction, pipeline, model, summary, and per-process fields. \emph{Role:} the
 user-facing interface.
 
@@ -925,6 +929,7 @@ Parameter & Default & Range \\
 \texttt{min\_events} & 3 & 1--100 \\
 \texttt{max\_events\_per\_process} & 2,000 & 10--10,000 \\
 \texttt{etw\_capture\_seconds} & 2.0 & 0.5--10.0 \\
+\texttt{include\_file\_registry} & true & boolean \\
 \bottomrule
 \end{tabular}
 \end{table}
@@ -968,8 +973,9 @@ family. \textbf{Benign Windows captures} are recorded on a known-clean host
 with \path{scripts.capture_benign} (Sysmon and ETW, 900~s and 100,000 events by
 default) or supplied as verified benign CAPEv2 reports; training requires at
 least three usable sessions. \textbf{RADAR} \cite{radar} Sysmon CSV logs are
-imported as compact sessions: one goodware session with 1,090 sequences and 62
-ransomware sessions with 978 sequences. Because these exports lack source PIDs
+imported as compact sessions: one goodware session with 1,090 stored
+sequences (1,086 usable traces) and 62 ransomware sessions with 978 stored
+sequences (953 usable traces). Because these exports lack source PIDs
 and GUIDs, a sequence can combine executions of the same binary, and the
 ransomware label applies to the source log. \textbf{AAU MalData} is a 10,000-event
 synthetic export without ground-truth labels; the importer produced 46 traces
@@ -990,6 +996,12 @@ identifier and allocated cyclically to \texttt{fit}, \texttt{calibration},
 are split at report level; by default every fifth ordered report goes to
 calibration. This prevents sharing execution context between calibration and
 test but does not separate hosts, workloads, or malware families.
+
+\textbf{Snapshot note.} Configurations E1 and E2 are historical records with
+their own benign snapshots; they are retained to document how the operating
+point changed. Configuration E3 and Figure~\ref{fig:dbscan-sweep} describe the
+checked-out corpus. Numbers are not comparable across snapshots, and the exact
+local corpus can be fingerprinted with \path{scripts.manifest_dataset}.
 
 \subsection{Configuration E1: historical WinMET-only benchmark}
 Table~\ref{tab:historical-partitions} records the partitions of the historical
@@ -1022,8 +1034,10 @@ Malware test & 2,716 & 91,736 \\
 
 \subsection{Configuration E2: combined-corpus hidden-state sweep}
 \label{sec:state-sweep}
-This sweep uses local Windows captures, WinMET reports, and converted RADAR
-reports; the AAU export is outside the training inputs. Both runs use the same
+This sweep uses a historical, 12-session benign snapshot together with local
+Windows captures, WinMET reports, and converted RADAR reports; the AAU export is
+outside the training inputs. It is retained as a record of that snapshot and
+does not describe the checked-out corpus. Both runs use the same
 report-level splits, 50 epochs per candidate, and seed 42. The default search
 considers $K\in\{2,4,6\}$ and the expanded search adds $K\in\{8,10,12\}$; each
 selects its HMM by mean benign calibration loss and sets the threshold by
@@ -1033,14 +1047,15 @@ repeat cap, which leaves 70,867 observations. The malware split contained
 and 788 test traces.
 
 \subsection{Configuration E3: notebook evaluation after preprocessing}
-The E3 benign snapshot contained 15 sessions and 1,815 traces (310,667 events),
-including 729 traces from 14 local Windows sessions and 1,086 traces from one
-RADAR goodware session. After lifecycle-only filtering the malware corpus had
-112,236 traces from 3,454 reports; the notebook used 21,569 for calibration and
-90,667 for testing. The run removed 49 length outliers from the benign fit
-partition (upper fence corresponding to 1,083.5 events), leaving 1,444 fit
-sequences and 41,535 encoded HMM observations. The 155 calibration traces also
-formed the DBSCAN reference pool of 1,599 vectors with the trimmed fit traces.
+The checked-out E3 snapshot contains 110 sessions and 12,824 traces
+(4,595,111 events), including 11,738 traces from 109 local Windows sessions and
+1,086 traces from one RADAR goodware session. After lifecycle-only filtering the
+malware corpus had 112,236 traces from 3,454 usable reports; the notebook used
+21,569 for calibration and 90,667 for testing. Length trimming removed no fit
+traces on this snapshot (upper fence 38,334 events), leaving 8,096 fit sequences
+and 1,073,542 encoded HMM observations. The 2,370 calibration traces together
+with the trimmed fit traces formed the DBSCAN reference pool of 10,466
+vectors.
 
 \section{Model configuration and calibration}
 The HMM uses $K$ hidden states over 13 symbols, scaled forward--backward, 50
@@ -1156,11 +1171,11 @@ DBSCAN & 99.20\% & 9/64 & 0.9959 \\
 \end{table}
 
 \subsection{E3: notebook evaluation}
-Table~\ref{tab:notebook-results} reports the notebook operating points. The HMM
-row comes from a later HMM notebook run whose benign test partition contained
-3,226 traces, while the DBSCAN row uses the 167-trace partition of the E3
-snapshot. Their alarm denominators differ, so the table is not a same-corpus
-comparison.
+Table~\ref{tab:notebook-results} reports the notebook operating points on the
+same 2,358-trace benign test partition and the same 90,667-trace malware test
+partition, so the two rows can be compared directly. The committed reference
+artifact records HMM $0.9803$ and DBSCAN $0.9967$ from a separate default search
+run; the notebook HMM row fixes 12 states and is not that search.
 
 \begin{table}[!t]
 \caption{Held-Out Notebook Results After Preprocessing}
@@ -1170,8 +1185,8 @@ comparison.
 \toprule
 Detector & Recall & Benign alarms & F1 \\
 \midrule
-HMM, 12 states & 97.51\% & 759/3,226 & 0.9832 \\
-DBSCAN & 99.33\% & 17/167 & 0.9966 \\
+HMM, 12 states & 96.96\% & 89/2,358 & 0.9841 \\
+DBSCAN & 99.39\% & 53/2,358 & 0.9967 \\
 \bottomrule
 \end{tabular}
 \end{table}
@@ -1245,186 +1260,11 @@ emission rows concentrated on a few symbols, dominated by \texttt{RegistryRead}
 and \texttt{FileCreate}, consistent with the registry-heavy benign capture.
 This run is illustrative, not the reported benchmark.
 
-\begin{figure}[!t]
-\centering
-\begin{tikzpicture}
-\begin{axis}[width=4.7cm,height=4.2cm,title={(a) parameter displacement},
-  xlabel={epoch},ylabel={$\|\theta_t-\theta_0\|_F$},
-  xmin=1,xmax=12,ymin=0,ymax=1.75,xtick={1,4,8,12},ytick={0,0.5,1,1.5},
-  tick label style={font=\scriptsize},label style={font=\scriptsize},
-  title style={font=\scriptsize},grid=major,grid style={draw=black!10},
-  legend style={font=\scriptsize,draw=none,fill=none,at={(0.97,0.03)},anchor=south east}]
-\addplot[blue!70!black,thick] coordinates {(1,1.266) (2,1.271) (3,1.277) (4,1.291) (5,1.327) (6,1.401) (7,1.478) (8,1.513) (9,1.518) (10,1.517) (11,1.514) (12,1.510)};
-\addlegendentry{$B$}
-\addplot[orange!80!black,thick] coordinates {(1,0.455) (2,0.443) (3,0.434) (4,0.427) (5,0.439) (6,0.563) (7,0.801) (8,0.932) (9,0.967) (10,0.985) (11,1.004) (12,1.023)};
-\addlegendentry{$A$}
-\end{axis}
-\end{tikzpicture}
-\hfill
-\begin{tikzpicture}
-\begin{axis}[width=4.7cm,height=4.2cm,title={(b) self-transition},
-  xlabel={epoch},ylabel={$A_{ii}$},
-  xmin=1,xmax=12,ymin=0,ymax=0.85,xtick={1,4,8,12},
-  tick label style={font=\scriptsize},label style={font=\scriptsize},
-  title style={font=\scriptsize},grid=major,grid style={draw=black!10},
-  legend style={font=\scriptsize,draw=none,fill=none,legend columns=2,
-    at={(0.5,-0.33)},anchor=north}]
-\addplot[blue!70!black, thick] coordinates {(1,0.022) (2,0.023) (3,0.024) (4,0.026) (5,0.027) (6,0.029) (7,0.030) (8,0.031) (9,0.033) (10,0.036) (11,0.038) (12,0.040)};
-\addlegendentry{$S_1$}
-\addplot[orange!80!black, thick] coordinates {(1,0.356) (2,0.371) (3,0.393) (4,0.431) (5,0.499) (6,0.592) (7,0.663) (8,0.689) (9,0.695) (10,0.700) (11,0.707) (12,0.714)};
-\addlegendentry{$S_2$}
-\addplot[green!50!black, thick] coordinates {(1,0.195) (2,0.224) (3,0.255) (4,0.296) (5,0.372) (6,0.509) (7,0.642) (8,0.701) (9,0.722) (10,0.736) (11,0.747) (12,0.757)};
-\addlegendentry{$S_3$}
-\addplot[red!70!black, thick] coordinates {(1,0.437) (2,0.454) (3,0.468) (4,0.480) (5,0.491) (6,0.503) (7,0.517) (8,0.532) (9,0.551) (10,0.572) (11,0.595) (12,0.621)};
-\addlegendentry{$S_4$}
-\end{axis}
-\end{tikzpicture}
-\hfill
-\begin{tikzpicture}[x=0.5cm,y=0.5cm]
-\pgfmathsetmacro{\shadeval}{0.3}
-\fill[blue!\shadeval] (0.5,-0.5) rectangle (1.5,-1.5);
-\pgfmathsetmacro{\shadeval}{6.4}
-\fill[blue!\shadeval] (1.5,-0.5) rectangle (2.5,-1.5);
-\pgfmathsetmacro{\shadeval}{58.8}
-\fill[blue!\shadeval] (2.5,-0.5) rectangle (3.5,-1.5);
-\node[font=\tiny,text=white] at (3,-1) {0.59};
-\pgfmathsetmacro{\shadeval}{13.8}
-\fill[blue!\shadeval] (3.5,-0.5) rectangle (4.5,-1.5);
-\pgfmathsetmacro{\shadeval}{12.8}
-\fill[blue!\shadeval] (4.5,-0.5) rectangle (5.5,-1.5);
-\pgfmathsetmacro{\shadeval}{1.0}
-\fill[blue!\shadeval] (5.5,-0.5) rectangle (6.5,-1.5);
-\pgfmathsetmacro{\shadeval}{4.0}
-\fill[blue!\shadeval] (6.5,-0.5) rectangle (7.5,-1.5);
-\pgfmathsetmacro{\shadeval}{0.0}
-\fill[blue!\shadeval] (7.5,-0.5) rectangle (8.5,-1.5);
-\pgfmathsetmacro{\shadeval}{2.8}
-\fill[blue!\shadeval] (8.5,-0.5) rectangle (9.5,-1.5);
-\pgfmathsetmacro{\shadeval}{0.0}
-\fill[blue!\shadeval] (9.5,-0.5) rectangle (10.5,-1.5);
-\pgfmathsetmacro{\shadeval}{0.0}
-\fill[blue!\shadeval] (10.5,-0.5) rectangle (11.5,-1.5);
-\pgfmathsetmacro{\shadeval}{0.0}
-\fill[blue!\shadeval] (11.5,-0.5) rectangle (12.5,-1.5);
-\pgfmathsetmacro{\shadeval}{0.2}
-\fill[blue!\shadeval] (12.5,-0.5) rectangle (13.5,-1.5);
-\pgfmathsetmacro{\shadeval}{0.7}
-\fill[blue!\shadeval] (0.5,-1.5) rectangle (1.5,-2.5);
-\pgfmathsetmacro{\shadeval}{5.4}
-\fill[blue!\shadeval] (1.5,-1.5) rectangle (2.5,-2.5);
-\pgfmathsetmacro{\shadeval}{0.3}
-\fill[blue!\shadeval] (2.5,-1.5) rectangle (3.5,-2.5);
-\pgfmathsetmacro{\shadeval}{0.0}
-\fill[blue!\shadeval] (3.5,-1.5) rectangle (4.5,-2.5);
-\pgfmathsetmacro{\shadeval}{0.0}
-\fill[blue!\shadeval] (4.5,-1.5) rectangle (5.5,-2.5);
-\pgfmathsetmacro{\shadeval}{0.0}
-\fill[blue!\shadeval] (5.5,-1.5) rectangle (6.5,-2.5);
-\pgfmathsetmacro{\shadeval}{82.7}
-\fill[blue!\shadeval] (6.5,-1.5) rectangle (7.5,-2.5);
-\node[font=\tiny,text=white] at (7,-2) {0.83};
-\pgfmathsetmacro{\shadeval}{10.6}
-\fill[blue!\shadeval] (7.5,-1.5) rectangle (8.5,-2.5);
-\pgfmathsetmacro{\shadeval}{0.0}
-\fill[blue!\shadeval] (8.5,-1.5) rectangle (9.5,-2.5);
-\pgfmathsetmacro{\shadeval}{0.0}
-\fill[blue!\shadeval] (9.5,-1.5) rectangle (10.5,-2.5);
-\pgfmathsetmacro{\shadeval}{0.0}
-\fill[blue!\shadeval] (10.5,-1.5) rectangle (11.5,-2.5);
-\pgfmathsetmacro{\shadeval}{0.0}
-\fill[blue!\shadeval] (11.5,-1.5) rectangle (12.5,-2.5);
-\pgfmathsetmacro{\shadeval}{0.3}
-\fill[blue!\shadeval] (12.5,-1.5) rectangle (13.5,-2.5);
-\pgfmathsetmacro{\shadeval}{0.0}
-\fill[blue!\shadeval] (0.5,-2.5) rectangle (1.5,-3.5);
-\pgfmathsetmacro{\shadeval}{0.8}
-\fill[blue!\shadeval] (1.5,-2.5) rectangle (2.5,-3.5);
-\pgfmathsetmacro{\shadeval}{59.9}
-\fill[blue!\shadeval] (2.5,-2.5) rectangle (3.5,-3.5);
-\node[font=\tiny,text=white] at (3,-3) {0.60};
-\pgfmathsetmacro{\shadeval}{17.7}
-\fill[blue!\shadeval] (3.5,-2.5) rectangle (4.5,-3.5);
-\pgfmathsetmacro{\shadeval}{16.8}
-\fill[blue!\shadeval] (4.5,-2.5) rectangle (5.5,-3.5);
-\pgfmathsetmacro{\shadeval}{0.1}
-\fill[blue!\shadeval] (5.5,-2.5) rectangle (6.5,-3.5);
-\pgfmathsetmacro{\shadeval}{0.2}
-\fill[blue!\shadeval] (6.5,-2.5) rectangle (7.5,-3.5);
-\pgfmathsetmacro{\shadeval}{0.2}
-\fill[blue!\shadeval] (7.5,-2.5) rectangle (8.5,-3.5);
-\pgfmathsetmacro{\shadeval}{4.2}
-\fill[blue!\shadeval] (8.5,-2.5) rectangle (9.5,-3.5);
-\pgfmathsetmacro{\shadeval}{0.0}
-\fill[blue!\shadeval] (9.5,-2.5) rectangle (10.5,-3.5);
-\pgfmathsetmacro{\shadeval}{0.0}
-\fill[blue!\shadeval] (10.5,-2.5) rectangle (11.5,-3.5);
-\pgfmathsetmacro{\shadeval}{0.0}
-\fill[blue!\shadeval] (11.5,-2.5) rectangle (12.5,-3.5);
-\pgfmathsetmacro{\shadeval}{0.0}
-\fill[blue!\shadeval] (12.5,-2.5) rectangle (13.5,-3.5);
-\pgfmathsetmacro{\shadeval}{0.0}
-\fill[blue!\shadeval] (0.5,-3.5) rectangle (1.5,-4.5);
-\pgfmathsetmacro{\shadeval}{0.3}
-\fill[blue!\shadeval] (1.5,-3.5) rectangle (2.5,-4.5);
-\pgfmathsetmacro{\shadeval}{7.4}
-\fill[blue!\shadeval] (2.5,-3.5) rectangle (3.5,-4.5);
-\pgfmathsetmacro{\shadeval}{0.0}
-\fill[blue!\shadeval] (3.5,-3.5) rectangle (4.5,-4.5);
-\pgfmathsetmacro{\shadeval}{0.1}
-\fill[blue!\shadeval] (4.5,-3.5) rectangle (5.5,-4.5);
-\pgfmathsetmacro{\shadeval}{0.0}
-\fill[blue!\shadeval] (5.5,-3.5) rectangle (6.5,-4.5);
-\pgfmathsetmacro{\shadeval}{91.5}
-\fill[blue!\shadeval] (6.5,-3.5) rectangle (7.5,-4.5);
-\node[font=\tiny,text=white] at (7,-4) {0.92};
-\pgfmathsetmacro{\shadeval}{0.5}
-\fill[blue!\shadeval] (7.5,-3.5) rectangle (8.5,-4.5);
-\pgfmathsetmacro{\shadeval}{0.1}
-\fill[blue!\shadeval] (8.5,-3.5) rectangle (9.5,-4.5);
-\pgfmathsetmacro{\shadeval}{0.0}
-\fill[blue!\shadeval] (9.5,-3.5) rectangle (10.5,-4.5);
-\pgfmathsetmacro{\shadeval}{0.0}
-\fill[blue!\shadeval] (10.5,-3.5) rectangle (11.5,-4.5);
-\pgfmathsetmacro{\shadeval}{0.0}
-\fill[blue!\shadeval] (11.5,-3.5) rectangle (12.5,-4.5);
-\pgfmathsetmacro{\shadeval}{0.1}
-\fill[blue!\shadeval] (12.5,-3.5) rectangle (13.5,-4.5);
-\node[font=\scriptsize,anchor=east] at (0.35,-1) {$S_1$};
-\node[font=\scriptsize,anchor=east] at (0.35,-2) {$S_2$};
-\node[font=\scriptsize,anchor=east] at (0.35,-3) {$S_3$};
-\node[font=\scriptsize,anchor=east] at (0.35,-4) {$S_4$};
-\node[rotate=90,anchor=west,font=\tiny] at (1,-4.55) {PC};
-\node[rotate=90,anchor=west,font=\tiny] at (2,-4.55) {IL};
-\node[rotate=90,anchor=west,font=\tiny] at (3,-4.55) {FC};
-\node[rotate=90,anchor=west,font=\tiny] at (4,-4.55) {FR};
-\node[rotate=90,anchor=west,font=\tiny] at (5,-4.55) {FW};
-\node[rotate=90,anchor=west,font=\tiny] at (6,-4.55) {FD};
-\node[rotate=90,anchor=west,font=\tiny] at (7,-4.55) {RR};
-\node[rotate=90,anchor=west,font=\tiny] at (8,-4.55) {RW};
-\node[rotate=90,anchor=west,font=\tiny] at (9,-4.55) {NC};
-\node[rotate=90,anchor=west,font=\tiny] at (10,-4.55) {DQ};
-\node[rotate=90,anchor=west,font=\tiny] at (11,-4.55) {PA};
-\node[rotate=90,anchor=west,font=\tiny] at (12,-4.55) {RT};
-\node[rotate=90,anchor=west,font=\tiny] at (13,-4.55) {PT};
-\draw[black!25] (0.5,-0.5) rectangle (13.5,-4.5);
-\node[font=\scriptsize] at (7,0.15) {(c) emission};
-\end{tikzpicture}
-\caption{How the HMM weights move during fitting. The run is illustrative rather
-than the reported benchmark: $K=4$, 12 Baum--Welch epochs, on 400 benign fit
-traces (50,606 events) from the current corpus. (a) Frobenius distance of the
-transition $A$ and emission $B$ matrices from their seeded initial values.
-(b) Self-transition probability of each hidden state. (c) Final emission
-distribution per state; darker cells are more probable and the column codes are
-PC, IL, FC, FR, FW, FD, RR, RW, NC, DQ, PA, RT, PT. The states specialize on a few symbols, with
-\texttt{RegistryRead} and \texttt{FileCreate} dominating, consistent with the registry-heavy benign capture.}
-\label{fig:hmm-weights}
-\end{figure}
-
 \section{DBSCAN performance}
 DBSCAN was consistently the stronger detector in the recorded tables: 99.92\%
 recall with 19 false alarms among 86 benign traces in E1, 99.20\% with 9 among
-64 in E2, and 99.33\% on the 167-trace E3 partition. Its weakness is the
-false-positive rate: 22.09\%, 14.06\%, and 10.18\% respectively. High F1 on an
+64 in E2, and 99.39\% with 53 among 2,358 in E3. Its weakness is the
+false-positive rate: 22.09\%, 14.06\%, and 2.25\% respectively. High F1 on an
 overwhelmingly positive benchmark says little about the alarm burden on a benign
 host, where the base rate is reversed.
 
@@ -1570,9 +1410,9 @@ configuration changes what is recorded even for identical execution.
 
 \section{Offline evaluation versus Windows deployment}
 All results are offline. The live scanner differs from the training capture:
-its ETW window is two seconds rather than 900, it may add the network provider,
-and Sysmon and auxiliary channels supply the file and registry events that the
-benign capture obtains from kernel providers. The same encoder therefore sees a
+its ETW window is two seconds rather than 900, and both paths now request the
+kernel file and registry providers, but Sysmon and auxiliary channel coverage
+still depends on the host configuration. The same encoder can therefore see a
 different observation process during a scan. No independent live Windows
 validation is reported. For prevalence $\rho$, expected alert precision under
 fixed error rates is
@@ -1616,37 +1456,50 @@ trace with the loaded representation, scores it, and reattaches process
 metadata. No parameter or threshold changes during the request. Collector
 status is returned so that missing providers or reached limits are visible.
 
-The single endpoint \texttt{GET /api/v1/scan} accepts the four bounded
-parameters of Table~\ref{tab:api}. A request is issued with, for example,
-\texttt{curl http://127.0.0.1:8000/api/v1/scan}, or with explicit bounds such as
+The scan endpoint \texttt{POST /api/v1/scan} accepts the four bounded
+parameters of Table~\ref{tab:api}; the legacy \texttt{GET} form is deprecated.
+A request is issued with \texttt{curl -X POST} against the endpoint URL, or
+with explicit bounds such as
 \texttt{?max\_events=5000\&min\_events=5\&etw\_capture\_seconds=5}.
+\texttt{GET /health} reports service and model readiness. Scans are serialized;
+a concurrent request receives HTTP 409.
 
 \section{Response structure and process-level results}
 The response is a JSON object with host, extraction, pipeline, model, summary,
-and per-process fields:
+and per-process fields. The following excerpt of the \texttt{processes} array
+comes from an actual scan on a Windows host (earlier entries omitted):
 \begin{verbatim}
-{
-  "host":      { "hostname": "...", "platform": "..." },
-  "extraction":{ "sysmon": { ... }, "etw": { ... } },
-  "pipeline":  { "raw_events_read": N, "normalized_events": N,
-                 "processes_grouped": N, "min_events": N },
-  "model":     { "artifact_path": "...", "selection_reason": "...",
-                 "avg_latency_ms": X },
-  "summary":   { "total_processes": N, "anomalous_processes": N,
-                 "benign_processes": N, "any_malware": true|false },
   "processes": [
-    { "pid": N, "process_name": "...", "process_path": "...",
-      "parent_pid": N, "parent_name": "...",
-      "parent_process_start_time": "...",
-      "process_start_time": "...", "num_events": N,
-      "sequence_length": N, "anomaly_score": X,
-      "prediction": 0|1, "verdict": "benign"|"malware" }
+    {
+      "pid": 2824,
+      "process_name": "svchost.exe",
+      "process_path": "\\device\\harddiskvolume3\\windows\\system32\\svchost.exe",
+      "parent_pid": null,
+      "parent_name": null,
+      "parent_process_start_time": null,
+      "process_start_time": "2026-12-10T15:45:15.175381+00:00",
+      "num_events": 24,
+      "sequence_length": 24,
+      "anomaly_score": 0,
+      "prediction": 0,
+      "verdict": "benign"
+    },
+    {
+      "pid": 26612,
+      "process_name": "logman.exe",
+      "process_path": "\\Device\\HarddiskVolume3\\Windows\\System32\\logman.exe",
+      "parent_pid": 25196,
+      "parent_name": "python.exe",
+      "parent_process_start_time": "2026-12-10T15:43:29.598615+00:00",
+      "process_start_time": "2026-12-10T15:46:53.410769+00:00",
+      "num_events": 30,
+      "sequence_length": 30,
+      "anomaly_score": 0,
+      "prediction": 0,
+      "verdict": "benign"
+    }
   ]
-}
 \end{verbatim}
-[PLACEHOLDER: exact values and process names from a real capture must be filled
-in from an actual run; the schema above follows the implementation and no
-values are invented here.]
 
 Each element of \texttt{processes} describes one resolved lifetime. The score is
 continuous (length-normalized negative log likelihood for the HMM, distance to
@@ -1662,22 +1515,29 @@ shows how many raw events were read, normalized, and grouped. The analyst sorts
 their parent information, and, if a collector reports an error or a limit,
 increases \path{max_events} or shortens the ETW window and repeats the scan.
 
-\section{Screenshot placeholders}
-Figure~\ref{fig:screenshots} reserves space for the four screenshots that must
-be captured on a Windows host before submission. No screenshot is fabricated.
+\section{Application screenshots}
+Figures~\ref{fig:shots-1} and~\ref{fig:shots-2} show the implemented application, two screenshots per page for readability.
 
-\begin{figure}[H]
+\begin{figure}[t]
 \centering
-\begin{tikzpicture}[font=\scriptsize]
-\foreach \x/\y/\t in {0/0/{Windows telemetry collection}, 5.2/0/{Argus application startup},
-                     0/-2.0/{API documentation / response}, 5.2/-2.0/{Example anomaly results}}
-  \draw[rounded corners=2pt, fill=black!3] (\x,\y) rectangle ++(4.8,-1.5)
-     node[midway, align=center] {[PLACEHOLDER: screenshot]\\\t};
-\end{tikzpicture}
-\caption{Placeholders for the required screenshots: telemetry collection,
-application execution, API documentation or response, and example detection
+\includegraphics[width=0.86\linewidth]{screen_shots/home.png}\\[2pt]
+{\scriptsize (a) Home screen}\\[10pt]
+\includegraphics[width=0.86\linewidth]{screen_shots/scan_results.png}\\[2pt]
+{\scriptsize (b) Scan results}
+\caption{Argus application screenshots (first pair): home screen and scan
 results.}
-\label{fig:screenshots}
+\label{fig:shots-1}
+\end{figure}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.86\linewidth]{screen_shots/malware_detected.png}\\[2pt]
+{\scriptsize (a) Detection result}\\[10pt]
+\includegraphics[width=0.86\linewidth]{screen_shots/settings.png}\\[2pt]
+{\scriptsize (b) Settings}
+\caption{Argus application screenshots (second pair): a scan reporting a
+detected process and the settings view.}
+\label{fig:shots-2}
 \end{figure}
 
 % ---------------------------------------------------------------------------
@@ -1700,7 +1560,8 @@ label discipline: both sources and both detectors meet at one trace
 representation; identity is resolved before modeling; DBSCAN never receives
 labels; and HMM parameters are fitted only on benign sequences even when
 malware traces calibrate the threshold. The artifact boundary makes the
-deployed decision reproducible.
+deployed decision reproducible when the artifact and dependency versions are
+pinned.
 
 The two paradigms answer different questions. The HMM models order and assigns
 a likelihood to a whole trace, but depends heavily on threshold choice. DBSCAN
@@ -1709,9 +1570,9 @@ its radius controls a trade-off and its reference set grows with the data.
 DBSCAN led on F1; the HMM was more sensitive to calibration.
 
 Across the recorded configurations DBSCAN reached 99.20--99.92\% recall with
-10.18--22.09\% FPR, while the HMM ranged from 0.94--1.25\% recall under
-benign-only calibration to 97.31\% with labeled calibration and 98.53\% in the
-later notebook run whose benign snapshot differed. Because the benchmark is
+2.25--22.09\% FPR, while the HMM ranged from 0.94--1.25\% recall under
+benign-only calibration to 97.31\% with labeled calibration and 96.96\% in the
+12-state notebook run on the checked-out snapshot. Because the benchmark is
 overwhelmingly positive, the classes use different instrumentation, and the
 test set also selects the exported model, these support an offline
 operating-point comparison, not deployable accuracy.

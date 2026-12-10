@@ -19,8 +19,8 @@ Detect anomalous and malicious Windows process executions by comparing two disti
           ├───────────────────────────────────────────┐
           ▼                                           ▼
 [hmm_sequences.py]                          [dbscan_features.py]
-Variable-length ordered integer tokens      Fixed-length 54-D scaled vector
-O = [e_1, e_2, ..., e_T] + lengths          11 Event Rates + 35 TF-IDF Bigrams + 8 Context
+Variable-length ordered integer tokens      Fixed-length 46-D scaled vector
+O = [e_1, e_2, ..., e_T] + lengths          11 Event Rates + 35 TF-IDF Bigrams
 (Fed ONLY labeled benign for training)      (Fed unlabeled pool without class labels)
           │                                           │
           ▼                                           ▼
@@ -38,6 +38,6 @@ Baum-Welch EM + Forward log-likelihood      Spatial density clustering (noise = 
 | Property | Semi-Supervised HMM | Unsupervised DBSCAN |
 |---|---|---|
 | **Learning Paradigm** | **Semi-Supervised** (requires labeled benign train + val) | **Unsupervised** (clusters unlabeled vectors; no labels used) |
-| **Data Shape Fed** | Variable-length ordered 1-D token sequence $O = (o_1, \dots, o_T)$ + `lengths` | Fixed-length 2-D numeric matrix $X \in \mathbb{R}^{N \times 54}$ |
-| **Features Used** | Categorical `event_type` IDs (`1..13`) in exact temporal order | 11 normalized event rates + 35 TF-IDF bigrams + 8 context features |
+| **Data Shape Fed** | Variable-length ordered 1-D token sequence $O = (o_1, \dots, o_T)$ + `lengths` | Fixed-length 2-D numeric matrix $X \in \mathbb{R}^{N \times 46}$ |
+| **Features Used** | Categorical `event_type` IDs (`1..13`) in exact temporal order | 11 normalized event rates + 35 TF-IDF bigrams |
 | **Decision Rule** | $-\frac{1}{T}\log P(O \mid \lambda_{\text{benign}}) > \tau_{\text{val}}$ | Density outlier `label == -1` ($\min_{c} \|x - c\|_2 > \epsilon$) |

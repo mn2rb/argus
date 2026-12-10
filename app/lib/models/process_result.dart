@@ -5,6 +5,7 @@ class ProcessResult {
   final String? processPath;
   final int? parentPid;
   final String? parentName;
+  final String? parentProcessStartTime;
   final String? processStartTime;
   final int numEvents;
   final int sequenceLength;
@@ -22,6 +23,7 @@ class ProcessResult {
     this.processPath,
     this.parentPid,
     this.parentName,
+    this.parentProcessStartTime,
     this.processStartTime,
     required this.numEvents,
     required this.sequenceLength,
@@ -40,6 +42,7 @@ class ProcessResult {
         processPath: json['process_path'] as String?,
         parentPid: (json['parent_pid'] as num?)?.toInt(),
         parentName: json['parent_name'] as String?,
+        parentProcessStartTime: json['parent_process_start_time'] as String?,
         processStartTime: json['process_start_time'] as String?,
         numEvents: (json['num_events'] as num? ?? 0).toInt(),
         sequenceLength: (json['sequence_length'] as num? ?? 0).toInt(),
@@ -59,6 +62,7 @@ class ProcessResult {
         'process_path': processPath,
         'parent_pid': parentPid,
         'parent_name': parentName,
+        'parent_process_start_time': parentProcessStartTime,
         'process_start_time': processStartTime,
         'num_events': numEvents,
         'sequence_length': sequenceLength,

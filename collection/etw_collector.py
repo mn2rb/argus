@@ -472,9 +472,12 @@ def extract_etw_events(
         read_back = load_etw_jsonl(output_path)
     else:
         read_back = []
+        # Remove a previous scan's file so stale events cannot be re-read.
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        output_path.write_text("", encoding="utf-8")
 
     any_channel_ok = any(ch["status"] == "ok" for ch in channel_reports)
-    status = "ok" if (len(read_back) > 0 or kernel_error is None or any_channel_ok) else "failed"
+    status = "ok" if (len(read_back) > 0 or any_channel_ok) else "failed"
 
     return read_back, {
         "source": "etw",

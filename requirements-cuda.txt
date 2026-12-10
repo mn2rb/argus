@@ -1,0 +1,5 @@
+# Optional CUDA training dependencies. Install a CUDA-enabled PyTorch wheel
+# selected for your machine from https://pytorch.org/get-started/locally/
+# before or after this file; the scanner never requires PyTorch.
+-r requirements.txt
+torch>=2.0

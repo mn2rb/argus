@@ -43,6 +43,15 @@ Run the commands in this guide from the repository root.
 python -m pip install -r requirements.txt
 ```
 
+PyTorch is only needed for `--cuda` training and is not in the base
+requirements. Install a CUDA-enabled wheel for your machine from the
+[PyTorch installation selector](https://pytorch.org/get-started/locally/), then
+use `requirements-cuda.txt` (which includes the base requirements):
+
+```bash
+python -m pip install -r requirements-cuda.txt
+```
+
 ### 2. Prepare training data
 
 The malware traces used for offline training and evaluation come from
@@ -107,6 +116,16 @@ Training requires at least three usable benign report sessions for fitting,
 calibration, and evaluation. Pass `--benign-dir` or `--malware-dir` to override
 the prepared folder locations.
 
+Before publishing results, record the exact local snapshot:
+
+```bash
+python -m scripts.manifest_dataset --output dataset/manifest.json
+```
+
+The manifest stores report IDs, file hashes, and usable trace/event counts so
+the report and notebooks can be tied to a reproducible corpus even though the
+raw telemetry is not committed to Git.
+
 ```bash
 python -m scripts.train
 ```
@@ -139,8 +158,13 @@ Copy the exported artifact to the Windows machine and run:
 
 ```bash
 python main.py
-curl http://127.0.0.1:8000/api/v1/scan
+curl http://127.0.0.1:8000/health
+curl -X POST http://127.0.0.1:8000/api/v1/scan
 ```
+
+The legacy `GET /api/v1/scan` form is still accepted for older clients but is
+deprecated. Only one scan runs at a time; a concurrent request returns HTTP 409.
+The service binds to loopback by default.
 
 The same artifact can be copied to multiple Windows hosts. Both detectors score the
 normalized event behavior of each process, independent of its executable name or
@@ -200,7 +224,7 @@ See **[`docs/architecture.md`](docs/architecture.md)** for the full layer-by-lay
 | [`prepare_dataset.py`](scripts/prepare_dataset.py) | Builds the compact benign and malware training folders from CAPEv2 labels or an explicit label manifest. |
 | [`capture_benign.py`](scripts/capture_benign.py) | Records Windows process activity from Sysmon and ETW for benign training. |
 | [`main.py`](main.py) | Starts the local server on port 8000. Change how the service runs here. |
-| [`server/server.py`](server/server.py) | Defines scan parameters and loads the scanner at startup. Change API behavior here. |
+| [`server/server.py`](server/server.py) | Defines scan parameters, health, scan locking, and the POST/GET scan endpoints. Change API behavior here. |
 | [`server/ml_service.py`](server/ml_service.py) | Loads the artifact, calls the collectors, scores processed traces, and formats the response. Improve error handling or scan reporting here. |
 | [`collection/sysmon_collector.py`](collection/sysmon_collector.py) | Reads the Windows Sysmon event channel. Improve event coverage and collection diagnostics here. |
 | [`collection/etw_collector.py`](collection/etw_collector.py) | Captures and reads Windows ETW events. Improve provider coverage and capture reliability here. |
@@ -212,7 +236,9 @@ See **[`docs/architecture.md`](docs/architecture.md)** for the full layer-by-lay
 | [`models/dbscan_model.py`](models/dbscan_model.py) and [`detection/dbscan_detector.py`](detection/dbscan_detector.py) | Learn dense reference clusters and score new traces by distance to a core sample. |
 | [`evaluation/compare_models.py`](evaluation/compare_models.py) and [`evaluation/metrics.py`](evaluation/metrics.py) | Set the model parameters and compute precision, recall, F1, false-positive rate, latency, and per-family results. Compare changes on the same held-out reports. |
 | [`models/model_io.py`](models/model_io.py) | Saves and loads the versioned `.joblib` artifact. Update the format version for incompatible changes. |
-| [`.env.example`](.env.example), [`requirements.txt`](requirements.txt), and [`.gitignore`](.gitignore) | Document the artifact path, declare dependencies, and exclude local data and artifacts from Git. |
+| [`scripts/manifest_dataset.py`](scripts/manifest_dataset.py) | Writes a hash/count manifest for the local training corpus so report and notebook results can be tied to a reproducible snapshot. |
+| [`tests/`](tests) | Pytest coverage for parsing, grouping, features, detectors, metrics, artifact I/O, the API health endpoint, and notebook output freshness. |
+| [`.env.example`](.env.example), [`requirements.txt`](requirements.txt), [`requirements-cuda.txt`](requirements-cuda.txt), [`requirements-dev.txt`](requirements-dev.txt), and [`.gitignore`](.gitignore) | Document the artifact path, declare base/CUDA/development dependencies, and exclude local data and artifacts from Git. |
 
 ## How to Help With Training
 
@@ -224,6 +250,7 @@ See **[`docs/architecture.md`](docs/architecture.md)** for the full layer-by-lay
 ## Documentation
 
 - [Pipeline guide](docs/pipeline.md) follows the training and live-scan data flows.
+- [Reference model card](docs/model-card.md) records the shipped artifact and its limitations.
 - [Production readiness checklist](docs/tasks.md) tracks release gaps and completion criteria.
 - **[`docs/architecture.md`](docs/architecture.md)** — Complete system architecture, data schemas, dual feature engineering branches, and detection workflows.
 - **[`docs/HMM.md`](docs/HMM.md)** — Mathematical formulation and sequential token representation for the Semi-Supervised Categorical HMM.
@@ -232,7 +259,13 @@ See **[`docs/architecture.md`](docs/architecture.md)** for the full layer-by-lay
 
 ## GitHub Actions
 
-The Ruff workflow runs `ruff check .` on pull requests and pushes to `master`.
+The CI workflow runs `ruff check .` and `python -m pytest -q` on pull requests
+and pushes to `master`. Install the development dependencies locally with:
+
+```bash
+python -m pip install -r requirements-dev.txt
+python -m pytest -q
+```
 
 The paper is not built in CI. Compile it locally from the repository root:
 

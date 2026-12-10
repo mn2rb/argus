@@ -5,7 +5,7 @@ import 'package:http/http.dart' as http;
 import '../models/scan_response.dart';
 import '../models/settings.dart';
 
-/// Thin client over the Argus FastAPI backend (GET /api/v1/scan).
+/// Thin client over the Argus FastAPI backend (POST /api/v1/scan, GET /health).
 class ApiService {
   final http.Client client;
   final AppSettings settings;
@@ -25,6 +25,12 @@ class ApiService {
     );
   }
 
+  Uri _healthUri() {
+    return Uri.parse(
+      '${settings.backendUrl.replaceAll(RegExp(r'/+$'), '')}/health',
+    );
+  }
+
   /// Perform a scan and return the parsed response.
   /// Throws [SocketException] if the backend is unreachable,
   /// [FormatException] if the response is not valid JSON,
@@ -35,7 +41,7 @@ class ApiService {
   }) async {
     final uri = _scanUri();
     final request = http.AbortableRequest(
-      'GET',
+      'POST',
       uri,
       abortTrigger: abortTrigger,
     );
@@ -54,17 +60,17 @@ class ApiService {
     return ScanResponse.fromJson(decoded);
   }
 
-  /// Ping the backend to check connectivity. Returns true if reachable.
+  /// Ping the backend health endpoint. Returns true if the service is reachable.
   Future<bool> isReachable({
-    Duration timeout = const Duration(minutes: 5),
+    Duration timeout = const Duration(seconds: 2),
   }) async {
     try {
-      final base = settings.backendUrl.replaceAll(RegExp(r'/+$'), '');
-      await client
-          .get(Uri.parse('$base/api/v1/scan'), headers: {'Connection': 'close'})
+      final response = await client
+          .get(_healthUri(), headers: {'Connection': 'close'})
           .timeout(timeout);
-      // Even a 405/404 means the server is up; we just care about connectivity.
-      return true;
+      // Any HTTP response means the service is listening; a 503 still proves
+      // reachability while the model is loading.
+      return response.statusCode < 600;
     } catch (_) {
       return false;
     }

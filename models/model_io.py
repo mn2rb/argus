@@ -2,13 +2,27 @@
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 from typing import Any
 
 import joblib
+import sklearn
 
 DEFAULT_MODEL_PATH = Path("models/best_model.joblib")
 ARTIFACT_FORMAT_VERSION = 2
+
+logger = logging.getLogger(__name__)
+
+
+def _version_matches(trained: str | None, installed: str) -> bool:
+    """Compare the serialized estimator version with the runtime one."""
+    if not trained:
+        return True
+    trained_parts = trained.split(".")
+    installed_parts = installed.split(".")
+    # Patch releases are binary compatible for the estimators used by Argus.
+    return trained_parts[:2] == installed_parts[:2]
 
 
 def save_model_artifact(artifact: dict[str, Any], output_path: str | Path = DEFAULT_MODEL_PATH) -> Path:
@@ -21,6 +35,7 @@ def save_model_artifact(artifact: dict[str, Any], output_path: str | Path = DEFA
     payload = {
         **artifact,
         "format_version": ARTIFACT_FORMAT_VERSION,
+        "sklearn_version": sklearn.__version__,
     }
 
     tmp_path = target.with_suffix(target.suffix + ".tmp")
@@ -48,5 +63,15 @@ def load_model_artifact(model_path: str | Path = DEFAULT_MODEL_PATH) -> dict[str
     if artifact["selected_model"] not in ("hmm", "dbscan"):
         raise ValueError(
             f"Unsupported model type '{artifact['selected_model']}' in artifact '{path}'."
+        )
+
+    trained_version = artifact.get("sklearn_version")
+    if not _version_matches(trained_version, sklearn.__version__):
+        logger.warning(
+            "Artifact '%s' was trained with scikit-learn %s but this runtime has %s. "
+            "Re-export the model with 'python -m scripts.train' for reproducible scoring.",
+            path,
+            trained_version,
+            sklearn.__version__,
         )
     return artifact

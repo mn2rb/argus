@@ -7,6 +7,7 @@ import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 import 'package:intl/intl.dart';
 
+import '../models/process_result.dart';
 import '../models/scan_response.dart';
 
 const kDisclaimer =
@@ -32,90 +33,128 @@ class ReportService {
     final bodyStyle = pw.TextStyle(fontSize: 10, color: PdfColor.fromInt(0xFFF2F2F3));
     final mutedStyle = pw.TextStyle(fontSize: 9, color: PdfColor.fromInt(0xFF8CA4AC));
 
-    pdf.addPage(
-      pw.Page(
-        pageFormat: PdfPageFormat.a4,
-        margin: const pw.EdgeInsets.all(32),
-        build: (context) {
-          return pw.Column(
-            crossAxisAlignment: pw.CrossAxisAlignment.start,
-            children: [
-              pw.Text('Argus Scan Report', style: headerStyle),
-              pw.SizedBox(height: 8),
-              pw.Text(
-                'Generated ${DateFormat('yyyy-MM-dd HH:mm').format(scan.scannedAt)}',
-                style: mutedStyle,
-              ),
-              pw.SizedBox(height: 24),
+    const firstPageRows = 22;
+    final rows = scan.processes;
+    final chunks = <List<ProcessResult>>[];
+    if (rows.isEmpty) {
+      chunks.add(<ProcessResult>[]);
+    } else {
+      for (var start = 0; start < rows.length; start += firstPageRows) {
+        final end = start + firstPageRows < rows.length
+            ? start + firstPageRows
+            : rows.length;
+        chunks.add(rows.sublist(start, end));
+      }
+    }
 
-              // Host & collector
-              pw.Text('Host & Collector', style: sectionStyle),
-              pw.SizedBox(height: 6),
-              pw.Text(
-                'Hostname: ${scan.host.hostname}  ·  Platform: ${scan.host.platform}',
-                style: bodyStyle,
-              ),
-              pw.Text(
-                'Sysmon: ${scan.extraction.sysmon.status} '
-                '(${scan.extraction.sysmon.eventsExtracted} events)  ·  '
-                'ETW: ${scan.extraction.etw.status} '
-                '(${scan.extraction.etw.eventsExtracted} events)',
-                style: bodyStyle,
-              ),
-              pw.SizedBox(height: 16),
+    for (var index = 0; index < chunks.length; index++) {
+      final chunk = chunks[index];
+      final firstPage = index == 0;
+      pdf.addPage(
+        pw.Page(
+          pageFormat: PdfPageFormat.a4,
+          margin: const pw.EdgeInsets.all(32),
+          build: (context) {
+            return pw.Column(
+              crossAxisAlignment: pw.CrossAxisAlignment.start,
+              children: [
+                if (firstPage) ...[
+                  pw.Text('Argus Scan Report', style: headerStyle),
+                  pw.SizedBox(height: 8),
+                  pw.Text(
+                    'Generated ${DateFormat('yyyy-MM-dd HH:mm').format(scan.scannedAt)}',
+                    style: mutedStyle,
+                  ),
+                  pw.SizedBox(height: 24),
 
-              // Detector
-              pw.Text('Detector', style: sectionStyle),
-              pw.SizedBox(height: 6),
-              pw.Text(
-                '${scan.model.detectorName}  ·  ${scan.model.selectionReason}',
-                style: bodyStyle,
-              ),
-              if (scan.model.threshold != null)
-                pw.Text('Threshold: ${scan.model.threshold!.toStringAsFixed(4)}', style: bodyStyle),
-              if (scan.model.eps != null)
-                pw.Text('Eps: ${scan.model.eps!.toStringAsFixed(4)}', style: bodyStyle),
-              pw.SizedBox(height: 16),
+                  // Host & collector
+                  pw.Text('Host & Collector', style: sectionStyle),
+                  pw.SizedBox(height: 6),
+                  pw.Text(
+                    'Hostname: ${scan.host.hostname}  ·  Platform: ${scan.host.platform}',
+                    style: bodyStyle,
+                  ),
+                  pw.Text(
+                    'Sysmon: ${scan.extraction.sysmon.status} '
+                    '(${scan.extraction.sysmon.eventsExtracted} events)  ·  '
+                    'ETW: ${scan.extraction.etw.status} '
+                    '(${scan.extraction.etw.eventsExtracted} events)',
+                    style: bodyStyle,
+                  ),
+                  pw.SizedBox(height: 16),
 
-              // Summary
-              pw.Text('Summary', style: sectionStyle),
-              pw.SizedBox(height: 6),
-              pw.Text(
-                'Processes scored: ${scan.summary.totalProcesses}  ·  '
-                'Flagged: ${scan.summary.anomalousProcesses}  ·  '
-                'Events read: ${scan.pipeline.rawEventsRead}  ·  '
-                'Normalized: ${scan.pipeline.normalizedEvents}',
-                style: bodyStyle,
-              ),
-              pw.SizedBox(height: 24),
+                  // Detector
+                  pw.Text('Detector', style: sectionStyle),
+                  pw.SizedBox(height: 6),
+                  pw.Text(
+                    '${scan.model.detectorName}  ·  ${scan.model.selectionReason}',
+                    style: bodyStyle,
+                  ),
+                  if (scan.model.threshold != null)
+                    pw.Text(
+                      'Threshold: ${scan.model.threshold!.toStringAsFixed(4)}',
+                      style: bodyStyle,
+                    ),
+                  if (scan.model.eps != null)
+                    pw.Text(
+                      'Eps: ${scan.model.eps!.toStringAsFixed(4)}',
+                      style: bodyStyle,
+                    ),
+                  pw.SizedBox(height: 16),
 
-              // Process table
-              pw.Text('Process Results', style: sectionStyle),
-              pw.SizedBox(height: 6),
-              _processTable(scan),
-              pw.SizedBox(height: 24),
+                  // Summary
+                  pw.Text('Summary', style: sectionStyle),
+                  pw.SizedBox(height: 6),
+                  pw.Text(
+                    'Processes scored: ${scan.summary.totalProcesses}  ·  '
+                    'Flagged: ${scan.summary.anomalousProcesses}  ·  '
+                    'Events read: ${scan.pipeline.rawEventsRead}  ·  '
+                    'Normalized: ${scan.pipeline.normalizedEvents}',
+                    style: bodyStyle,
+                  ),
+                  pw.SizedBox(height: 24),
+                ] else ...[
+                  pw.Text('Argus Scan Report (continued)', style: headerStyle),
+                  pw.SizedBox(height: 16),
+                ],
 
-              // Disclaimer
-              pw.Container(
-                padding: const pw.EdgeInsets.all(12),
-                color: PdfColor.fromInt(0xFF3A1760),
-                child: pw.Text(
-                  kDisclaimer,
-                  style: pw.TextStyle(fontSize: 9, color: PdfColor.fromInt(0xFF8CA4AC)),
+                // Process table
+                pw.Text('Process Results', style: sectionStyle),
+                pw.SizedBox(height: 6),
+                _processHeaderRow(),
+                ...chunk.map(_processRow),
+                if (chunk.isEmpty)
+                  pw.Padding(
+                    padding: const pw.EdgeInsets.symmetric(vertical: 8),
+                    child: pw.Text(
+                      'No process executions met the minimum event threshold.',
+                      style: bodyStyle,
+                    ),
+                  ),
+                pw.SizedBox(height: 8),
+                pw.Divider(color: PdfColor.fromInt(0xFF5B2D8F)),
+                pw.SizedBox(height: 6),
+                pw.Text(
+                  '${kDisclaimer}  ·  Page ${index + 1} of ${chunks.length}',
+                  style: mutedStyle,
                 ),
-              ),
-            ],
-          );
-        },
-      ),
-    );
+              ],
+            );
+          },
+        ),
+      );
+    }
 
     return pdf.save();
   }
 
-  static pw.Widget _processTable(ScanResponse scan) {
-    final rows = <pw.Widget>[
-      pw.Row(
+  static pw.Widget _processHeaderRow() {
+    return pw.Container(
+      decoration: pw.BoxDecoration(
+        color: PdfColor.fromInt(0xFF3A1760),
+        borderRadius: pw.BorderRadius.circular(2),
+      ),
+      child: pw.Row(
         children: [
           _tableCell('PID', 50, bold: true),
           _tableCell('Name', 130, bold: true),
@@ -124,32 +163,34 @@ class ReportService {
           _tableCell('Verdict', 90, bold: true),
         ],
       ),
-    ];
-    for (final p in scan.processes) {
-      rows.add(pw.Divider(height: 1, color: PdfColor.fromInt(0xFF5B2D8F)));
-      rows.add(
-        pw.Row(
-          children: [
-            _tableCell('${p.pid}', 50),
-            _tableCell(p.processName, 130),
-            _tableCell(
-              p.processStartTime != null
-                  ? DateFormat('MM-dd HH:mm').format(DateTime.parse(p.processStartTime!))
-                  : '—',
-              130,
-            ),
-            _tableCell(p.anomalyScore.toStringAsFixed(4), 80),
-            _tableCell(
-              p.verdict,
-              90,
-              color: p.isFlagged ? PdfColor.fromInt(0xFFF59E0B) : null,
-              bold: p.isFlagged,
-            ),
-          ],
-        ),
-      );
-    }
-    return pw.Column(children: rows);
+    );
+  }
+
+  static pw.Widget _processRow(ProcessResult p) {
+    return pw.Container(
+      decoration: p.isFlagged
+          ? pw.BoxDecoration(color: PdfColor.fromInt(0xFF3A1760))
+          : null,
+      child: pw.Row(
+        children: [
+          _tableCell('${p.pid}', 50),
+          _tableCell(p.processName, 130),
+          _tableCell(
+            p.processStartTime != null
+                ? DateFormat('MM-dd HH:mm').format(DateTime.parse(p.processStartTime!))
+                : '—',
+            130,
+          ),
+          _tableCell(p.anomalyScore.toStringAsFixed(4), 80),
+          _tableCell(
+            p.verdict,
+            90,
+            color: p.isFlagged ? PdfColor.fromInt(0xFFF59E0B) : null,
+            bold: p.isFlagged,
+          ),
+        ],
+      ),
+    );
   }
 
   static pw.Widget _tableCell(
@@ -163,6 +204,7 @@ class ReportService {
       padding: const pw.EdgeInsets.symmetric(vertical: 4, horizontal: 6),
       child: pw.Text(
         text,
+        maxLines: 1,
         overflow: pw.TextOverflow.clip,
         style: pw.TextStyle(
           fontSize: 9,
@@ -177,7 +219,8 @@ class ReportService {
   static Uint8List buildCsv(ScanResponse scan) {
     final buffer = StringBuffer();
     buffer.writeln('pid,process_name,process_path,parent_pid,parent_name,'
-        'process_start_time,num_events,sequence_length,anomaly_score,prediction,verdict');
+        'process_start_time,parent_process_start_time,num_events,sequence_length,'
+        'anomaly_score,prediction,verdict');
     for (final p in scan.processes) {
       buffer.writeln([
         p.pid,
@@ -186,6 +229,7 @@ class ReportService {
         p.parentPid ?? '',
         _csv(p.parentName ?? ''),
         _csv(p.processStartTime ?? ''),
+        _csv(p.parentProcessStartTime ?? ''),
         p.numEvents,
         p.sequenceLength,
         p.anomalyScore.toStringAsFixed(4),

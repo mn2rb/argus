@@ -102,28 +102,43 @@ class _ResultsScreenState extends ConsumerState<ResultsScreen> {
     );
     if (format == null) return;
 
-    final bytes = format == 'pdf'
-        ? await ReportService.buildPdf(scan)
-        : ReportService.buildCsv(scan);
-    final name = ReportService.fileName(format);
-    final dir = await ReportService.defaultReportsDir();
-    if (!await dir.exists()) await dir.create(recursive: true);
+    try {
+      final bytes = format == 'pdf'
+          ? await ReportService.buildPdf(scan)
+          : ReportService.buildCsv(scan);
+      final name = ReportService.fileName(format);
+      final settings = ref.read(settingsProvider);
+      final configured = settings.reportFolder.trim();
+      final dir = configured.isNotEmpty
+          ? Directory(configured)
+          : await ReportService.defaultReportsDir();
+      if (!await dir.exists()) await dir.create(recursive: true);
 
-    final picked = await _pickFolder(dir.path);
-    final targetDir = picked ?? dir.path;
-    final file = File('$targetDir/$name');
-    await file.writeAsBytes(bytes);
+      final picked = await _pickFolder(dir.path);
+      final targetDir = picked ?? dir.path;
+      final file = File('$targetDir/$name');
+      await file.writeAsBytes(bytes);
 
-    if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            'Report saved to $file',
-            style: const TextStyle(color: ArgusTheme.primary),
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'Report saved to $file',
+              style: const TextStyle(color: ArgusTheme.primary),
+            ),
+            backgroundColor: ArgusTheme.card,
           ),
-          backgroundColor: ArgusTheme.card,
-        ),
-      );
+        );
+      }
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Could not export report: $error'),
+            backgroundColor: const Color(0xFFF59E0B),
+          ),
+        );
+      }
     }
   }
 

@@ -1,12 +1,15 @@
 from collections.abc import Callable
 import gzip
 import json
+import logging
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import Any
 
 from preprocessing.hmm_sequences import EVENT_VOCAB
 from preprocessing.process_grouper import LIFECYCLE_EVENT_TYPES, ProcessInstance, group_events_by_process
+
+logger = logging.getLogger(__name__)
 
 SYSMON_EVENT_TYPES = {
     1: "ProcessCreate",
@@ -566,15 +569,20 @@ def load_cape_instances(
 
     total_files = len(files)
     all_instances: list[ProcessInstance] = []
+    skipped = 0
 
     for idx, file_path in enumerate(files, start=1):
         try:
             all_instances.extend(read_cape_traces(file_path, label, min_events, max_events))
-        except (OSError, EOFError, ValueError, AttributeError, TypeError):
-            continue
+        except (OSError, EOFError, ValueError, AttributeError, TypeError) as error:
+            skipped += 1
+            logger.warning("Skipping unreadable report %s: %s", file_path, error)
         finally:
             if progress_callback is not None:
                 progress_callback(idx, total_files, len(all_instances))
+
+    if skipped:
+        logger.warning("Skipped %d unreadable report(s) under %s", skipped, path)
 
     all_instances.sort(key=lambda inst: inst.instance_key)
     return all_instances

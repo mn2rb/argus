@@ -9,6 +9,7 @@ ETW logs collected from the local computer.
 
 from __future__ import annotations
 
+from collections import Counter
 import os
 import platform
 import socket
@@ -128,6 +129,7 @@ class ArgusScannerService:
         for inst, pred, score in zip(instances, preds, scores):
             is_malware = bool(int(pred) == 1)
             seq = encode_sequence(inst)
+            composition = Counter(event["event_type"] for event in inst.events)
             process_results.append({
                 "pid": inst.source_pid,
                 "process_name": inst.process_name,
@@ -141,6 +143,8 @@ class ArgusScannerService:
                 "anomaly_score": round(float(score), 4),
                 "prediction": int(pred),
                 "verdict": "malware" if is_malware else "benign",
+                "event_composition": dict(sorted(composition.items())),
+                "first_events": [event["event_type"] for event in inst.events[:20]],
             })
 
         # Surface highest-anomaly processes first
@@ -166,6 +170,7 @@ class ArgusScannerService:
         min_events: int = 3,
         max_events_per_process: int = 2000,
         etw_capture_seconds: float = 2.0,
+        include_file_registry: bool = True,
     ) -> dict[str, Any]:
         """Extract local host Sysmon + ETW logs, normalize, group, and score with the loaded model."""
         hostname = socket.gethostname()
@@ -175,6 +180,7 @@ class ArgusScannerService:
         etw_raw, etw_status = extract_etw_events(
             max_events=max_events,
             capture_seconds=etw_capture_seconds,
+            include_file_registry=include_file_registry,
         )
 
         raw_records = sysmon_raw + etw_raw
@@ -201,6 +207,7 @@ class ArgusScannerService:
                 "normalized_events": len(normalized),
                 "processes_grouped": len(instances),
                 "min_events": min_events,
+                "include_file_registry": include_file_registry,
             },
             **scoring,
         }
