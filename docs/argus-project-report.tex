@@ -1057,6 +1057,31 @@ and 1,073,542 encoded HMM observations. The 2,370 calibration traces together
 with the trimmed fit traces formed the DBSCAN reference pool of 10,466
 vectors.
 
+Table~\ref{tab:current-partitions} records these partitions in the same shape as
+the historical benchmark. The malware split is at report level; per-partition
+report counts are not recorded, but the trace split was 21,569 calibration and
+90,667 test traces.
+
+\begin{table}[!t]
+\caption{Evaluation Partitions After the RADAR Import (E3)}
+\label{tab:current-partitions}
+\centering\small
+\begin{tabular}{@{}lrr@{}}
+\toprule
+Partition & Sessions/reports & Process traces \\
+\midrule
+Benign fit & 66 & 8,096 \\
+Benign calibration & 22 & 2,370 \\
+Benign test & 22 & 2,358 \\
+\textbf{Benign total} & \textbf{110} & \textbf{12,824} \\
+\addlinespace
+Malware calibration & --- & 21,569 \\
+Malware test & --- & 90,667 \\
+\textbf{Malware total} & \textbf{3,454} & \textbf{112,236} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
 \section{Model configuration and calibration}
 The HMM uses $K$ hidden states over 13 symbols, scaled forward--backward, 50
 Baum--Welch epochs, seed 42, smoothing $10^{-3}$, and a repeat cap of 16. The
@@ -1516,7 +1541,7 @@ their parent information, and, if a collector reports an error or a limit,
 increases \path{max_events} or shortens the ETW window and repeats the scan.
 
 \section{Application screenshots}
-Figures~\ref{fig:shots-1} and~\ref{fig:shots-2} show the implemented application, two screenshots per page for readability.
+Figures~\ref{fig:shots-1}, \ref{fig:shots-2} and~\ref{fig:shots-3} show the implemented application, two screenshots per page for readability.
 
 \begin{figure}[t]
 \centering
@@ -1538,6 +1563,14 @@ results.}
 \caption{Argus application screenshots (second pair): a scan reporting a
 detected process and the settings view.}
 \label{fig:shots-2}
+\end{figure}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.86\linewidth]{screen_shots/flagged_details.png}\\[2pt]
+{\scriptsize Flagged process details}
+\caption{Argus application screenshot: details of a flagged process.}
+\label{fig:shots-3}
 \end{figure}
 
 % ---------------------------------------------------------------------------
